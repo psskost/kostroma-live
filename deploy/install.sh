@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Установка «Закупки Костромы» на Linux-сервер (Ubuntu/Debian, x86_64 или arm64).
+# Установка «Закупки трёх областей» (Кострома, Ярославль, Иваново) на Linux-сервер (Ubuntu/Debian, x86_64 или arm64).
 #
 # Запускать на сервере через sudo:
 #   sudo bash /tmp/kostroma-install.sh /tmp/kostroma-live.tar.gz
