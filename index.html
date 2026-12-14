@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
-<title>Закупки Костромы — онлайн</title>
+<title>Закупки трёх областей — онлайн</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230d1a2b'/%3E%3Cpath d='M20 46V18h8v11l10-11h9L35 31l13 15h-9l-9-10-2 2v8z' fill='%233ddcbf'/%3E%3C/svg%3E">
 <style>
   :root{
@@ -25,6 +25,7 @@
     --shadow:0 18px 50px rgba(0,0,0,.45);
   }
   *{box-sizing:border-box}
+  [hidden]{display:none !important}
   html,body{margin:0;min-height:100%}
   body{
     font-family:"Segoe UI",-apple-system,"Inter",Roboto,Arial,sans-serif;
@@ -92,9 +93,23 @@
   .switch input:checked{background:rgba(61,220,191,.45)}
   .switch input:checked::after{left:17px}
 
-  .query-row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:10px 14px;margin-bottom:16px;font-size:13px;color:var(--muted)}
-  .query-row input.kw{flex:1 1 240px;min-width:200px;cursor:text;padding:9px 12px;font-size:13.5px}
+  .query-row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:10px 14px;margin-bottom:12px;font-size:13px;color:var(--muted)}
+  .query-row b{color:var(--text);font-weight:650}
+  .query-row input.kw{flex:1 1 210px;min-width:180px;cursor:text;padding:9px 12px;font-size:13.5px}
   .query-row .hint{color:var(--muted-2)}
+
+  /* ── фильтры по региону и теме ── */
+  .filters{display:flex;gap:16px 26px;align-items:center;flex-wrap:wrap;padding:11px 14px;margin-bottom:14px}
+  .filter-group{display:flex;align-items:center;gap:9px;flex-wrap:wrap;min-width:0}
+  .filter-label{font-size:11px;text-transform:uppercase;letter-spacing:.07em;color:var(--muted-2);font-weight:700}
+  .chips{display:flex;gap:7px;flex-wrap:wrap}
+  .chip-btn{display:inline-flex;align-items:center;gap:7px;padding:7px 11px;border-radius:999px;border:1px solid var(--line);background:rgba(255,255,255,.03);color:var(--muted);font-size:12.5px;cursor:pointer;transition:.15s;font-family:inherit;line-height:1.1}
+  .chip-btn:hover{border-color:var(--line-strong);color:var(--text);background:rgba(255,255,255,.06)}
+  .chip-btn.on{color:#bff6ea;border-color:rgba(61,220,191,.42);background:rgba(61,220,191,.12)}
+  .chip-btn .cnt{font-size:11px;color:var(--muted-2);font-variant-numeric:tabular-nums}
+  .chip-btn.on .cnt{color:#bff6ea}
+  .region-badge{color:#cfe0ff;background:rgba(111,157,255,.14);border-color:rgba(111,157,255,.3);text-transform:none;letter-spacing:0;font-weight:600}
+  .topic-badge{color:#bff6ea;background:rgba(61,220,191,.12);border-color:rgba(61,220,191,.28);text-transform:none;letter-spacing:0;font-weight:600}
 
   /* ── статистика ── */
   .stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:14px}
@@ -249,10 +264,10 @@
 
   <header class="hero">
     <div class="brand">
-      <div class="mark">К</div>
+      <div class="mark">3</div>
       <div>
-        <h1>Закупки Костромы</h1>
-        <p class="sub" id="subtitle">открытый приём заявок · 44-ФЗ и 223-ФЗ · источник — ЕИС</p>
+        <h1>Закупки трёх областей</h1>
+        <p class="sub" id="subtitle">Кострома · Ярославль · Иваново · открытый приём заявок · 44-ФЗ и 223-ФЗ</p>
       </div>
     </div>
     <div class="live" id="live">
@@ -264,7 +279,7 @@
   <section class="panel toolbar">
     <div class="search">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/></svg>
-      <input id="q" type="search" placeholder="Фильтр по объекту или заказчику…" autocomplete="off">
+      <input id="q" type="search" placeholder="Фильтр по объекту, заказчику, теме…" autocomplete="off">
     </div>
     <select id="sort" title="Сортировка">
       <option value="deadline">Сначала срочные</option>
@@ -279,10 +294,34 @@
   </section>
 
   <section class="panel query-row">
-    <span>Запрос к ЕИС:</span>
-    <input class="kw" id="keyword" type="text" placeholder="ремонт автомобильных дорог" autocomplete="off">
-    <button class="btn" id="applyKeyword">Искать в ЕИС</button>
-    <span class="hint">смена запроса запускает новое сканирование</span>
+    <span id="searchModeLabel">Ищу по темам:</span>
+    <b id="searchTopicsText">Дороги · Благоустройство · Зимнее содержание</b>
+    <input class="kw" id="keyword" type="text" placeholder="свой запрос — искать только его" autocomplete="off">
+    <button class="btn" id="applyKeyword">Искать только это</button>
+    <button class="btn" id="resetTopics" hidden>Вернуть три темы</button>
+    <span class="hint" id="searchHint">три темы сканируются автоматически</span>
+  </section>
+
+  <section class="panel filters" aria-label="Фильтры по региону и теме">
+    <div class="filter-group">
+      <span class="filter-label">Регион</span>
+      <div class="chips" id="regionChips">
+        <button class="chip-btn on" type="button" data-region="" aria-pressed="true">Все <span class="cnt" data-count="all">—</span></button>
+        <button class="chip-btn" type="button" data-region="kostroma" aria-pressed="false">Костромская <span class="cnt" data-count="kostroma">—</span></button>
+        <button class="chip-btn" type="button" data-region="yaroslavl" aria-pressed="false">Ярославская <span class="cnt" data-count="yaroslavl">—</span></button>
+        <button class="chip-btn" type="button" data-region="ivanovo" aria-pressed="false">Ивановская <span class="cnt" data-count="ivanovo">—</span></button>
+      </div>
+    </div>
+    <div class="filter-group">
+      <span class="filter-label">Тема</span>
+      <div class="chips" id="topicChips">
+        <button class="chip-btn on" type="button" data-topic="" aria-pressed="true">Все <span class="cnt" data-count="all">—</span></button>
+        <button class="chip-btn" type="button" data-topic="roads" aria-pressed="false">Дороги <span class="cnt" data-count="roads">—</span></button>
+        <button class="chip-btn" type="button" data-topic="improvement" aria-pressed="false">Благоустройство <span class="cnt" data-count="improvement">—</span></button>
+        <button class="chip-btn" type="button" data-topic="winter" aria-pressed="false">Зимнее содержание <span class="cnt" data-count="winter">—</span></button>
+        <button class="chip-btn" type="button" data-topic="custom" aria-pressed="false" hidden>Свой запрос <span class="cnt" data-count="custom">—</span></button>
+      </div>
+    </div>
   </section>
 
   <section class="stats">
@@ -327,7 +366,7 @@
   <details class="audit" id="reviewBox" hidden>
     <summary>Возможно по теме — проверьте<span class="audit-count" id="reviewCount">0</span></summary>
     <div class="audit-body">
-      <div class="audit-note">В названии есть дорога, но нет слов о работах (или наоборот). Автоматически не отсеиваем, чтобы не потерять нужное, — но в главный список не ставим.</div>
+      <div class="audit-note">Признаки темы неполные: тема названа, но нет слов о работах (или наоборот). Автоматически не отсеиваем, чтобы не потерять нужное, — но в главный список не ставим.</div>
       <div id="reviewList"></div>
     </div>
   </details>
@@ -335,7 +374,7 @@
   <details class="audit" id="offBox" hidden>
     <summary>Отсеяно как не по теме — с причиной<span class="audit-count" id="offCount">0</span></summary>
     <div class="audit-body">
-      <div class="audit-note">Эти закупки попали в выдачу ЕИС из-за поиска по названию заказчика или из-за слов «ремонт»/«обслуживание». Здесь они остаются для сверки: если что-то нужное попало сюда — правится правило в lib/relevance.mjs и закрепляется тестом.</div>
+      <div class="audit-note">Эти закупки попали в выдачу ЕИС, но не прошли отбор по теме: поставка товаров и техники, уборка помещений, ремонт автомобилей, обслуживание инженерных сетей и т. п. Здесь они остаются для сверки: если что-то нужное попало сюда — правится правило в lib/relevance.mjs и закрепляется тестом.</div>
       <div id="offList"></div>
     </div>
   </details>
@@ -344,9 +383,10 @@
     <summary>Уведомления в Telegram<span class="audit-count nbadge-off" id="notifyState">не подключено</span></summary>
     <div class="audit-body">
       <div class="audit-note">
-        Бот в Telegram присылает отдельное сообщение о каждой новой закупке из главного списка.
+        Бот в Telegram присылает отдельное сообщение о каждой новой закупке из главного списка —
+        по трём областям и трём темам (дороги, благоустройство, зимнее содержание). В сообщении видно область и тему.
         Токен хранится только на этом компьютере (data/telegram.json) и на страницу не возвращается.
-        По закупкам, которые уже были в списке на момент настройки, сообщений не будет — только по новым.
+        По закупкам, которые уже были в списке на момент настройки или смены поиска, сообщений не будет — только по новым.
       </div>
 
       <div class="nstep" id="nstep1">
@@ -398,9 +438,10 @@
             Бот отвечает на команды из Telegram (работает, пока запущен сервер):
             <b>/list</b> — список сейчас, <b>/today</b> — сроки на сегодня и завтра,
             <b>/week</b> — на неделю, <b>/status</b> — состояние,
-            <b>/refresh</b> — обновить сейчас, <b>/key</b> — сменить запрос,
-            <b>/on</b> и <b>/off</b> — уведомления, <b>/help</b> — подсказка.
-            То же можно набрать по-русски: «список», «сроки», «неделя», «статус», «обновить».
+            <b>/refresh</b> — обновить сейчас, <b>/key</b> — искать только по своему запросу,
+            <b>/topics</b> — вернуться к трём темам, <b>/on</b> и <b>/off</b> — уведомления,
+            <b>/help</b> — подсказка.
+            То же можно набрать по-русски: «список», «сроки», «неделя», «статус», «обновить», «темы».
           </div>
         </div>
       </div>
@@ -412,8 +453,9 @@
   <footer>
     <div>
       Данные: <a href="https://zakupki.gov.ru/epz/order/extendedsearch/results.html" target="_blank" rel="noopener">ЕИС zakupki.gov.ru</a>.
-      Отбираются закупки с открытым приёмом заявок, у которых заказчик — организация Костромской области:
-      по названию («Кострома…») и по учётной карточке (адрес «Костромская область» / ИНН с кодом 44).
+      Отбираются закупки с открытым приёмом заявок в Костромской, Ярославской и Ивановской областях.
+      Регион заказчика — по коду организации в ЕИС (41 / 71 / 33), названию и учётной карточке (ИНН 44 / 76 / 37, адрес).
+      Темы: дороги, благоустройство территорий, зимнее содержание.
     </div>
     <div>Сервер работает локально или на VPS · обновление ЕИС каждые 15 минут · уведомления и команды — в Telegram</div>
   </footer>
@@ -430,6 +472,9 @@
     live: $('#live'), liveText: $('#liveText'), subtitle: $('#subtitle'),
     q: $('#q'), sort: $('#sort'), activeOnly: $('#activeOnly'),
     refreshBtn: $('#refreshBtn'), keyword: $('#keyword'), applyKeyword: $('#applyKeyword'),
+    searchModeLabel: $('#searchModeLabel'), searchTopicsText: $('#searchTopicsText'),
+    searchHint: $('#searchHint'), resetTopics: $('#resetTopics'),
+    regionChips: $('#regionChips'), topicChips: $('#topicChips'),
     statCount: $('#statCount'), statSum: $('#statSum'), statSoon: $('#statSoon'), statNew: $('#statNew'),
     metaText: $('#metaText'), countdown: $('#countdown'),
     progress: $('#progress'), progressBar: $('#progressBar'), progressText: $('#progressText'),
@@ -448,10 +493,21 @@
 
   const isFile = location.protocol === 'file:';
 
+  const TOPIC_TITLES = {
+    roads: 'Дороги', improvement: 'Благоустройство', winter: 'Зимнее содержание', custom: 'Свой запрос',
+  };
+  const REGION_TITLES = {
+    kostroma: 'Костромская область', yaroslavl: 'Ярославская область', ivanovo: 'Ивановская область',
+  };
+  const ALL_TOPICS = ['roads', 'improvement', 'winter'];
+
   const S = {
     snapshot: null,
     state: null,
     alerts: null,
+    search: null,
+    region: '',
+    topic: '',
     alertsOpened: false,
     q: '',
     sort: 'deadline',
@@ -526,12 +582,34 @@
     S.toastTimer = setTimeout(() => els.toast.classList.remove('on'), 4200);
   }
 
+  function itemTopicTitles(x) {
+    if (Array.isArray(x.topicTitles) && x.topicTitles.length) return x.topicTitles.filter(Boolean);
+    if (Array.isArray(x.topics)) return x.topics.map(id => TOPIC_TITLES[id]).filter(Boolean);
+    return [];
+  }
+
+  function currentSearch() {
+    return S.search || (S.snapshot && S.snapshot.search) || null;
+  }
+
+  function searchCaptionJS(search, keyword) {
+    if (search && search.mode === 'topics') {
+      const titles = (search.topics || []).map(id => TOPIC_TITLES[id]).filter(Boolean);
+      return 'темы: ' + (titles.length ? titles.join(', ') : 'Дороги, Благоустройство, Зимнее содержание');
+    }
+    const q = (search && search.customQuery) || keyword || '';
+    return q ? 'запрос: «' + q + '»' : '';
+  }
+
   function filtered() {
     const items = (S.snapshot && S.snapshot.items) || [];
     const q = S.q.trim().toLowerCase();
     let arr = items.filter(x => {
+      if (S.region && x.region !== S.region) return false;
+      if (S.topic && !(Array.isArray(x.topics) && x.topics.includes(S.topic))) return false;
       if (q) {
-        const hay = ((x.object || '') + ' ' + (x.customer || '')).toLowerCase();
+        const hay = ((x.object || '') + ' ' + (x.customer || '') + ' '
+          + (x.regionTitle || '') + ' ' + itemTopicTitles(x).join(' ')).toLowerCase();
         if (!hay.includes(q)) return false;
       }
       if (S.activeOnly && x.daysLeft != null && x.daysLeft < 0) return false;
@@ -567,14 +645,18 @@
     const stageBadge = x.stage && x.stage !== 'Подача заявок'
       ? `<span class="badge stage-badge">${esc(x.stage)}</span>` : '';
     const newBadge = isNew(x) ? '<span class="badge new-badge">новое</span>' : '';
+    const regionBadge = x.regionTitle
+      ? `<span class="badge region-badge">${esc(x.regionTitle)}</span>` : '';
+    const topicBadges = itemTopicTitles(x)
+      .map(t => `<span class="badge topic-badge">${esc(t)}</span>`).join('');
     const verify = x.regionVerified
-      ? '<span class="verify confirmed" title="Регион заказчика подтверждён по учётной карточке организации в ЕИС">✓ регион подтверждён</span>'
-      : '<span class="verify" title="Регион определён по названию заказчика — карточку организации ещё не проверили">≈ регион по названию</span>';
+      ? '<span class="verify confirmed" title="Регион заказчика подтверждён по коду организации в ЕИС или по учётной карточке">✓ регион подтверждён</span>'
+      : '<span class="verify" title="Регион определён по названию заказчика — код организации и карточку ещё не проверили">≈ регион по названию</span>';
     return `
       <article class="card">
         <div class="card-head">
           <span class="badge ${lawClass}">${esc(lawText)}</span>
-          ${stageBadge}${newBadge}
+          ${regionBadge}${topicBadges}${stageBadge}${newBadge}
           <span class="num">№ ${esc(x.num)}</span>
         </div>
         <h2 class="object">${esc(x.object || 'Объект закупки не указан')}</h2>
@@ -607,7 +689,7 @@
       const hint = extra
         ? `<br><span style="font-size:13px">Проверьте блоки «на проверку» и «отсеяно» ниже — там ${extra} закупок из этой выдачи.</span>`
         : '<br><span style="font-size:13px">Попробуйте сменить запрос к ЕИС выше.</span>';
-      return `<div class="empty"><div class="big">🔍</div>Сейчас нет закупок Костромской области с открытым приёмом заявок по запросу <b>«${esc(S.snapshot.keyword)}»</b>.${hint}</div>`;
+      return `<div class="empty"><div class="big">🔍</div>Сейчас нет закупок в Костромской, Ярославской и Ивановской областях с открытым приёмом заявок по запросу <b>«${esc(S.snapshot.keyword)}»</b>.${hint}</div>`;
     }
     return `<div class="empty"><div class="big">⏳</div>Под текущие фильтры ничего не подошло.<br><span style="font-size:13px">Очистите поле фильтра или включите показ закупок с истёкшим сроком.</span></div>`;
   }
@@ -615,9 +697,11 @@
   // Строка журнала отбора: то же извещение, но без громоздкой карточки.
   function auditRow(x) {
     const lawClass = x.law === '223-ФЗ' ? 'law223' : 'law44';
+    const tags = [x.regionTitle, ...itemTopicTitles(x)].filter(Boolean);
     return `<div class="arow">
       <div class="ahead">
         ${x.law ? `<span class="badge ${lawClass}">${esc(x.law)}</span>` : ''}
+        ${tags.length ? `<span>${esc(tags.join(' · '))}</span>` : ''}
         <span>№ ${esc(x.num)}</span>
         ${x.reason ? `<span class="areason">${esc(x.reason)}</span>` : ''}
       </div>
@@ -749,6 +833,66 @@
     }
   }
 
+  // Панель поиска: три темы или свой запрос (как выбрано в боте /key-/topics).
+  function renderSearch() {
+    const search = currentSearch();
+    const snap = S.snapshot;
+    const keyword = (snap && snap.keyword) || '';
+    if (search && search.mode === 'topics') {
+      const ids = (Array.isArray(search.topics) && search.topics.length) ? search.topics : ALL_TOPICS;
+      const titles = ids.map(id => TOPIC_TITLES[id]).filter(Boolean);
+      els.searchModeLabel.textContent = 'Ищу по темам:';
+      els.searchTopicsText.textContent = titles.length ? titles.join(' · ') : 'Дороги · Благоустройство · Зимнее содержание';
+      els.searchHint.textContent = 'три темы сканируются автоматически';
+      els.resetTopics.hidden = true;
+      els.keyword.placeholder = 'свой запрос — искать только его';
+    } else if (search) {
+      els.searchModeLabel.textContent = 'Ищу только по запросу:';
+      els.searchTopicsText.textContent = '«' + (search.customQuery || keyword || '') + '»';
+      els.searchHint.textContent = 'свой запрос заменяет три темы';
+      els.resetTopics.hidden = false;
+      els.keyword.placeholder = 'другой запрос — заменить';
+    } else {
+      els.searchModeLabel.textContent = 'Запрос к ЕИС:';
+      els.searchTopicsText.textContent = keyword || '—';
+      els.searchHint.textContent = 'смена запроса запускает новое сканирование';
+      els.resetTopics.hidden = true;
+      els.keyword.placeholder = 'свой запрос — искать только его';
+    }
+    if (document.activeElement !== els.keyword) els.keyword.value = '';
+  }
+
+  function updateChips(container, attr, counts) {
+    for (const btn of container.querySelectorAll('.chip-btn')) {
+      const key = btn.dataset[attr] || '';
+      const n = key ? (counts[key] || 0) : (counts._all || 0);
+      const cnt = btn.querySelector('.cnt');
+      if (cnt) cnt.textContent = nf.format(n);
+      const on = key === (attr === 'region' ? S.region : S.topic);
+      btn.classList.toggle('on', on);
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
+  }
+
+  function renderFilters() {
+    const snap = S.snapshot;
+    const counts = (snap && snap.counts) || {};
+    const total = snap ? (snap.matched ?? (snap.items || []).length) : 0;
+    const regionCounts = { _all: total, ...(counts.regions || {}) };
+    const topicCounts = { _all: total, ...(counts.topics || {}) };
+
+    const search = currentSearch();
+    const customMode = !!(search && search.mode === 'custom' && !search.detectedTopic);
+    const customBtn = els.topicChips.querySelector('[data-topic="custom"]');
+    const customCount = Number(topicCounts.custom) || 0;
+    if (customBtn) customBtn.hidden = !(customCount > 0 || customMode);
+    if (S.topic === 'custom' && customBtn && customBtn.hidden) S.topic = '';
+    if (S.topic && !ALL_TOPICS.includes(S.topic) && S.topic !== 'custom') S.topic = '';
+
+    updateChips(els.regionChips, 'region', regionCounts);
+    updateChips(els.topicChips, 'topic', topicCounts);
+  }
+
   function renderList() {
     if (!S.snapshot) {
       els.list.innerHTML = (S.state && S.state.error)
@@ -787,12 +931,10 @@
     if (!snap) { els.metaText.textContent = 'данные ещё не получены'; return; }
     const parts = [];
     parts.push('обновлено ' + relativeTime(snap.updatedAt));
-    parts.push('просмотрено ' + nf.format(snap.scanned) + ' закупок по всему запросу');
-    if (snap.totalPages) {
-      parts.push(snap.pages <= snap.totalPages
-        ? 'страниц ' + snap.pages + ' из ' + snap.totalPages
-        : 'страниц ' + snap.pages);
-    }
+    parts.push('просмотрено ' + nf.format(snap.scanned) + ' закупок');
+    const qn = snap.queryStats ? snap.queryStats.length : (snap.search && snap.search.queries ? snap.search.queries.length : 0);
+    if (qn) parts.push('по ' + qn + ' запросам');
+    if (snap.pages) parts.push('страниц ' + snap.pages);
     parts.push('отобрано ' + snap.matched);
     if (snap.reviewed) parts.push('на проверку ' + snap.reviewed);
     if (snap.offTopic) parts.push('отсеяно не по теме ' + snap.offTopic);
@@ -851,11 +993,16 @@
     if (st.refreshing && st.progress) {
       els.progress.classList.add('on');
       const p = st.progress;
-      const pct = p.pages ? Math.min(100, Math.round((p.page / p.pages) * 100)) : (p.scanned ? Math.min(90, p.scanned / 30) : 10);
+      const qCount = Math.max(1, Number(p.queryCount) || 1);
+      const qIndex = Math.max(1, Math.min(qCount, Number(p.queryIndex) || 1));
+      const inQuery = p.pages ? Math.min(1, p.page / p.pages) : 0.2;
+      const pct = Math.min(100, Math.max(2, Math.round(((qIndex - 1 + inQuery) / qCount) * 100)));
       els.progressBar.style.width = pct + '%';
-      els.progressText.textContent = p.pages
-        ? `сканирую страницу ${p.page} из ${p.pages} · просмотрено ${nf.format(p.scanned)}`
-        : `просмотрено ${nf.format(p.scanned)} закупок`;
+      const topic = p.topicTitle ? p.topicTitle + ' · ' : '';
+      els.progressText.textContent = (qCount > 1 ? `запрос ${qIndex} из ${qCount} · ` : '')
+        + topic
+        + (p.pages ? `страница ${p.page} из ${p.pages} · ` : '')
+        + `просмотрено ${nf.format(p.scanned)}`;
     } else if (st.refreshing) {
       els.progress.classList.add('on');
       els.progressBar.style.width = '8%';
@@ -867,6 +1014,8 @@
   }
 
   function renderAll() {
+    renderSearch();
+    renderFilters();
     renderStats();
     renderMeta();
     renderLive();
@@ -874,16 +1023,16 @@
     renderList();
     renderExtras();
     renderAlerts();
-    const snap = S.snapshot;
-    els.subtitle.innerHTML = snap
-      ? 'открытый приём заявок · 44-ФЗ и 223-ФЗ · запрос: <b>«' + esc(snap.keyword) + '»</b>'
-      : 'открытый приём заявок · 44-ФЗ и 223-ФЗ · источник — ЕИС';
-    if (snap && !els.keyword.value && snap.keyword) els.keyword.value = snap.keyword;
+    els.subtitle.innerHTML = 'Кострома · Ярославль · Иваново · открытый приём заявок · 44-ФЗ и 223-ФЗ';
   }
 
   function apply(data) {
     if (!data) return;
-    if (data.snapshot) S.snapshot = data.snapshot;
+    if (data.snapshot) {
+      S.snapshot = data.snapshot;
+      if (data.snapshot.search) S.search = data.snapshot.search;
+    }
+    if (data.search) S.search = data.search;
     if (data.state) S.state = data.state;
     if (data.alerts) S.alerts = data.alerts;
     S.lastDataAt = Date.now();
@@ -922,9 +1071,13 @@
       es.addEventListener('refresh-start', e => {
         try {
           const d = JSON.parse(e.data);
+          if (d.search) S.search = d.search;
           S.state = { ...(S.state || {}), refreshing: true, error: null, progress: null, nextRefreshAt: null };
           renderAll();
-          toast('Запущено сканирование ЕИС: «' + d.keyword + '»');
+          const what = d.search && d.search.mode === 'topics'
+            ? 'по трём темам'
+            : 'по запросу «' + (d.search && d.search.customQuery ? d.search.customQuery : d.keyword || '') + '»';
+          toast('Запущено сканирование ЕИС: ' + what);
         } catch { /* игнор */ }
       });
       es.addEventListener('progress', e => {
@@ -949,9 +1102,11 @@
     } catch { /* EventSource недоступен — работаем опросом */ }
   }
 
-  async function doRefreshWithKeyword(keyword) {
+  async function doRefreshWithKeyword(keyword, mode) {
     try {
-      const body = keyword != null ? JSON.stringify({ keyword }) : '{}';
+      let body = '{}';
+      if (mode === 'topics') body = JSON.stringify({ mode: 'topics' });
+      else if (keyword != null) body = JSON.stringify({ keyword });
       const res = await fetch('/api/refresh', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -959,9 +1114,12 @@
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) { toast(data.error || 'Не удалось запустить обновление'); return; }
+      if (data.search) S.search = data.search;
       S.state = { ...(S.state || {}), refreshing: true, error: null, progress: null };
       renderAll();
-      toast('Сканирую ЕИС по запросу «' + (keyword || (S.snapshot && S.snapshot.keyword) || '') + '»');
+      toast(mode === 'topics'
+        ? 'Сканирую ЕИС по трём темам'
+        : 'Сканирую ЕИС по запросу «' + (keyword || (S.snapshot && S.snapshot.keyword) || '') + '»');
     } catch (e) {
       toast('Сервер недоступен: ' + e.message);
     }
@@ -1059,13 +1217,29 @@
 
   els.q.addEventListener('input', () => { S.q = els.q.value; renderList(); });  els.sort.addEventListener('change', () => { S.sort = els.sort.value; renderList(); });
   els.activeOnly.addEventListener('change', () => { S.activeOnly = els.activeOnly.checked; renderList(); });
-  els.refreshBtn.addEventListener('click', () => doRefreshWithKeyword(null));
+  els.refreshBtn.addEventListener('click', () => doRefreshWithKeyword(null, null));
+  els.resetTopics.addEventListener('click', () => doRefreshWithKeyword(null, 'topics'));
   els.applyKeyword.addEventListener('click', () => {
     const kw = (els.keyword.value || '').trim();
-    if (!kw) { toast('Введите запрос к ЕИС'); return; }
-    doRefreshWithKeyword(kw);
+    if (!kw) { toast('Введите свой запрос — или нажмите «Вернуть три темы»'); return; }
+    doRefreshWithKeyword(kw, 'custom');
   });
   els.keyword.addEventListener('keydown', e => { if (e.key === 'Enter') els.applyKeyword.click(); });
+
+  els.regionChips.addEventListener('click', e => {
+    const btn = e.target.closest('.chip-btn');
+    if (!btn) return;
+    S.region = btn.dataset.region || '';
+    renderFilters();
+    renderList();
+  });
+  els.topicChips.addEventListener('click', e => {
+    const btn = e.target.closest('.chip-btn');
+    if (!btn) return;
+    S.topic = btn.dataset.topic || '';
+    renderFilters();
+    renderList();
+  });
 
   // Относительное время и обратный отсчёт
   S.tickTimer = setInterval(() => {

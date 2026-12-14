@@ -1,0 +1,875 @@
+// Проверки уведомлений в Telegram: тексты сообщений, клиент API, прокси и логика очереди.
+// Сеть не используется: транспорт подменяется, поэтому тест быстрый и стабильный.
+import assert from 'node:assert/strict';
+import {
+  TelegramClient,
+  TelegramError,
+  cleanToken,
+  looksLikeToken,
+  maskToken,
+  describeNetworkError,
+  describeTelegramError,
+} from '../lib/telegram.mjs';
+import { parseProxy, describeProxy, ProxyError } from '../lib/proxy.mjs';
+import {
+  buildDeadlineMessages,
+  buildHelloMessage,
+  buildListMessages,
+  buildPurchaseMessage,
+  buildTestMessage,
+  daysLeft,
+  escapeHtml,
+  formatPrice,
+  isNotifiable,
+  markSent,
+  pickNew,
+  pruneSent,
+} from '../lib/notify.mjs';
+import { Alerts, candidateFromUpdate } from '../lib/alerts.mjs';
+
+let passed = 0;
+let failed = 0;
+function test(name, fn) {
+  try {
+    const r = fn();
+    if (r && typeof r.then === 'function') {
+      return r.then(
+        () => { passed++; console.log('  ok   ' + name); },
+        e => { failed++; console.log('  FAIL ' + name + '\n       ' + (e && e.stack ? e.stack.split('\n').slice(0, 4).join('\n       ') : e)); },
+      );
+    }
+    passed++;
+    console.log('  ok   ' + name);
+    return Promise.resolve();
+  } catch (e) {
+    failed++;
+    console.log('  FAIL ' + name + '\n       ' + (e && e.stack ? e.stack.split('\n').slice(0, 4).join('\n       ') : e));
+    return Promise.resolve();
+  }
+}
+
+// Реалистичный токен: <номер бота>:<секрет>
+const TOKEN = '123456789:' + 'AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw'.slice(0, 35);
+
+// ── тексты ────────────────────────────────────────────────────────────────────
+await test('цена показывается по-русски и без мусора', () => {
+  assert.match(formatPrice(1_234_567.89), /1,2 млн ₽/);
+  assert.match(formatPrice(162_600_000), /162,6 млн ₽/);
+  assert.match(formatPrice(1_500_000_000), /1,5 млрд ₽/);
+  assert.equal(formatPrice(0), '0 ₽');
+  assert.equal(formatPrice(null), 'не указана');
+});
+
+await test('опасные символы в названии закупки экранируются', () => {
+  assert.equal(escapeHtml('<b>&"\'</b>'), '&lt;b&gt;&amp;&quot;&#39;&lt;/b&gt;');
+});
+
+await test('сообщение о закупке содержит деньги, срок и кнопку-ссылку', () => {
+  const item = {
+    num: '0123456789',
+    law: '44-ФЗ',
+    object: 'Капитальный ремонт автомобильной дороги <Степаново — Буй>',
+    customer: 'ОГКУ «Костромаавтодор»',
+    price: 162_600_000,
+    deadline: '25.12.2026',
+    link: 'https://zakupki.gov.ru/notice/0123456789',
+  };
+  const now = new Date(2026, 11, 13, 10, 0, 0).getTime();
+  const msg = buildPurchaseMessage(item, { now, keyword: 'ремонт автомобильных дорог' });
+  assert.match(msg.text, /Новая закупка · Кострома/);
+  assert.match(msg.text, /162,6 млн ₽/);
+  assert.match(msg.text, /25\.12\.2026/);
+  assert.match(msg.text, /&lt;Степаново — Буй&gt;/);
+  assert.match(msg.text, /44-ФЗ · № 0123456789/);
+  assert.equal(msg.replyMarkup.inline_keyboard[0][0].url, item.link);
+  assert.ok(msg.text.length <= 4096);
+});
+
+await test('без ссылки кнопка не добавляется', () => {
+  const msg = buildPurchaseMessage({ num: '1', object: 'дорога', deadline: '01.01.2027' });
+  assert.equal(msg.replyMarkup, null);
+});
+
+await test('сообщение о закупке показывает область в заголовке и тему отдельной строкой', () => {
+  const item = {
+    num: 'R1',
+    object: 'Благоустройство дворовой территории',
+    region: 'yaroslavl',
+    regionTitle: 'Ярославская область',
+    topics: ['improvement'],
+    topicTitles: ['Благоустройство'],
+    deadline: '25.12.2026',
+    link: 'https://x/r1',
+  };
+  const msg = buildPurchaseMessage(item, { now: new Date(2026, 11, 13, 10, 0, 0).getTime() });
+  assert.match(msg.text, /Новая закупка · Ярославская область/);
+  assert.match(msg.text, /Тема: Благоустройство/);
+});
+
+await test('список и сроки показывают область и тему каждой закупки', () => {
+  const item = {
+    num: 'R2', object: 'Расчистка снега', regionTitle: 'Ивановская область',
+    topicTitles: ['Зимнее содержание'], deadline: '19.12.2026', link: 'https://x/r2',
+  };
+  const search = { mode: 'topics', topics: ['roads', 'improvement', 'winter'] };
+  const now = new Date(2026, 11, 13, 10, 0, 0).getTime();
+  const list = buildListMessages([item], { search, now })[0].text;
+  assert.match(list, /Темы: Дороги, Благоустройство, Зимнее содержание/);
+  assert.match(list, /Тема: Зимнее содержание · Регион: Ивановская область/);
+  const deadlines = buildDeadlineMessages([item], { search, now, days: 6, kind: 'week' })[0].text;
+  assert.match(deadlines, /Тема: Зимнее содержание · Регион: Ивановская область/);
+});
+
+await test('очень длинное название не выходит за лимит Telegram (4096)', () => {
+  const msg = buildPurchaseMessage({
+    num: '1',
+    object: 'дорога '.repeat(2000),
+    deadline: '01.01.2027',
+    link: 'https://zakupki.gov.ru/x',
+  });
+  assert.ok(msg.text.length <= 4096, 'текст ' + msg.text.length);
+});
+
+await test('срок подачи считается днями от сегодня', () => {
+  const now = new Date(2026, 11, 13, 10, 0, 0).getTime();
+  assert.equal(daysLeft('13.12.2026', now), 0);
+  assert.equal(daysLeft('14.12.2026', now), 1);
+  assert.equal(daysLeft('25.12.2026', now), 12);
+  assert.ok(daysLeft('01.12.2026', now) < 0);
+  assert.equal(daysLeft('нет даты', now), null);
+});
+
+await test('закупка с истёкшим сроком не отправляется', () => {
+  const now = new Date(2026, 11, 13, 10, 0, 0).getTime();
+  assert.equal(isNotifiable({ deadline: '01.12.2026' }, now), false);
+  assert.equal(isNotifiable({ deadline: '20.12.2026' }, now), true);
+  assert.equal(isNotifiable({}, now), true);
+});
+
+await test('приветствие и тест объясняют, что произойдёт', () => {
+  const hello = buildHelloMessage({ botName: '@kostroma_bot', keyword: 'ремонт дорог', count: 4 });
+  assert.match(hello.text, /подключены/);
+  assert.match(hello.text, /4 закупок/);
+  const test = buildTestMessage({ count: 4, keyword: 'ремонт дорог' });
+  assert.match(test.text, /Проверка связи/);
+  assert.match(test.text, /Telegram/);
+});
+
+// ── список текущих закупок («Прислать список») ────────────────────────────────
+await test('список закупок: заголовок, деньги, срок и ссылка', () => {
+  const now = new Date(2026, 11, 13, 10, 0, 0).getTime();
+  const msgs = buildListMessages([
+    { num: 'A1', object: 'Ремонт дороги', deadline: '20.12.2026', link: 'https://x/1', price: 1_234_567 },
+    { num: 'A2', object: 'Ремонт моста', deadline: '21.12.2026', link: 'https://x/2', price: 2000 },
+  ], { keyword: 'ремонт автомобильных дорог', now });
+  assert.equal(msgs.length, 1);
+  const text = msgs[0].text;
+  assert.match(text, /Закупки сейчас · 3 области/);
+  assert.match(text, /ремонт автомобильных дорог/);
+  assert.match(text, /В списке 2 закупки/);
+  assert.match(text, /1\. <b>Ремонт дороги<\/b>/);
+  assert.match(text, /1,2 млн ₽/);
+  assert.match(text, /подача до 20\.12\.2026 \(осталось 7 дн\.\)/);
+  assert.match(text, /href="https:\/\/x\/1"/);
+  assert.ok(text.length <= 4096);
+  assert.equal(msgs[0].replyMarkup, undefined, 'в перечне кнопки-ссылки не нужны');
+});
+
+await test('пустой список — одно сообщение с объяснением', () => {
+  const msgs = buildListMessages([], { keyword: 'ремонт дорог' });
+  assert.equal(msgs.length, 1);
+  assert.match(msgs[0].text, /нет закупок/);
+  assert.match(msgs[0].text, /о каждой новой пришлю отдельное сообщение/i);
+});
+
+await test('длинный список режется по лимиту Telegram и не теряет закупки', () => {
+  const items = Array.from({ length: 50 }, (_, i) => ({
+    num: 'N' + i,
+    object: 'Ремонт автомобильной дороги общего пользования местного значения в Костромской области, участок ' + i,
+    deadline: '20.12.2026',
+    link: 'https://zakupki.gov.ru/epz/order/notice/ok20/view/common-info.html?regNumber=' + i,
+    price: 1_000_000 + i,
+  }));
+  const msgs = buildListMessages(items, { keyword: 'ремонт автомобильных дорог' });
+  assert.ok(msgs.length > 1, 'пятьдесят закупок в одно сообщение не влезают');
+  for (const m of msgs) assert.ok(m.text.length <= 4096, 'сообщение длиннее лимита: ' + m.text.length);
+  const joined = msgs.map(m => m.text).join('\n');
+  assert.match(joined, /продолжение/, 'продолжение подписано');
+  assert.match(joined, /50\. <b>/, 'пятьдесятая закупка не потерялась');
+});
+
+await test('кнопка «Прислать список» не меняет журнал отправленного', async () => {
+  const h = makeHarness();
+  const own = {
+    keyword: 'ремонт автомобильных дорог',
+    matched: 2,
+    items: [
+      { num: 'A1', object: 'Ремонт дороги', deadline: '20.12.2026', link: 'https://x/1', price: 1000 },
+      { num: 'A2', object: 'Ремонт моста', deadline: '21.12.2026', link: 'https://x/2', price: 2000 },
+    ],
+  };
+  await h.alerts.connect(TOKEN);
+  h.setSnapshot(own);
+  await h.alerts.bind({ kind: 'user', id: 555, title: 'Я' });
+  const before = h.alerts.status().sentTotal;
+  const r = await h.alerts.sendList(own.items, { keyword: own.keyword });
+  assert.equal(r.ok, true);
+  assert.equal(r.count, 2);
+  assert.equal(r.messages, 1);
+  assert.equal(h.sends.length, 2, 'приветствие + перечень');
+  assert.match(h.sends[1].text, /Ремонт дороги/);
+  assert.match(h.sends[1].text, /Ремонт моста/);
+  assert.equal(h.alerts.status().sentTotal, before, 'перечень не должен помечать закупки известными');
+});
+
+await test('без привязанного чата список отправить некуда — понятная ошибка', async () => {
+  const h = makeHarness();
+  await h.alerts.connect(TOKEN);
+  await assert.rejects(() => h.alerts.sendList([{ num: 'A1', object: 'Ремонт дороги' }]), /выберите чат|Найти мой чат/);
+  assert.equal(h.sends.length, 0);
+});
+
+// ── дедупликация ──────────────────────────────────────────────────────────────
+await test('новыми считаются только те закупки, о которых не писали', () => {
+  const items = [{ num: '1' }, { num: '2' }, { num: '3' }];
+  const sent = { 2: new Date().toISOString() };
+  assert.deepEqual(pickNew(items, sent).map(i => i.num), ['1', '3']);
+});
+
+await test('журнал отправленного не растёт бесконечно', () => {
+  const old = '2020-01-01T00:00:00.000Z';
+  const fresh = new Date().toISOString();
+  const pruned = pruneSent({ a: old, b: fresh }, Date.now(), { maxAgeDays: 30 });
+  assert.equal(pruned.a, undefined);
+  assert.ok(pruned.b);
+});
+
+// ── клиент API ────────────────────────────────────────────────────────────────
+function capturingRequester(response) {
+  const calls = [];
+  const requester = async opts => {
+    calls.push(opts);
+    return typeof response === 'function' ? response(opts) : response;
+  };
+  return { calls, requester };
+}
+
+await test('клиент Telegram передаёт токен в пути и не дублирует его в заголовках', async () => {
+  const { calls, requester } = capturingRequester({
+    status: 200,
+    body: JSON.stringify({ ok: true, result: { id: 1, first_name: 'Бот', username: 'kostroma_bot' } }),
+  });
+  const client = new TelegramClient({ token: TOKEN, requester });
+  const me = await client.getMe();
+  assert.equal(me.username, 'kostroma_bot');
+  assert.equal(calls[0].url, 'https://api.telegram.org/bot' + TOKEN + '/getMe');
+  assert.equal(calls[0].method, 'POST');
+  assert.ok(!JSON.stringify(calls[0].headers).includes(TOKEN), 'токен попал в заголовки');
+});
+
+await test('отправка сообщения: chat_id, HTML, отключённый предпросмотр, кнопка', async () => {
+  const { calls, requester } = capturingRequester({ status: 200, body: JSON.stringify({ ok: true, result: { message_id: 7 } }) });
+  const client = new TelegramClient({ token: TOKEN, requester });
+  await client.sendMessage({
+    chatId: -1001234567890,
+    text: '<b>привет</b>',
+    replyMarkup: { inline_keyboard: [[{ text: 'открыть', url: 'https://x/1' }]] },
+  });
+  assert.match(calls[0].url, /\/sendMessage$/);
+  const body = typeof calls[0].body === 'string' ? JSON.parse(calls[0].body) : calls[0].body;
+  assert.equal(body.chat_id, -1001234567890);
+  assert.equal(body.text, '<b>привет</b>');
+  assert.equal(body.parse_mode, 'HTML');
+  assert.equal(body.disable_web_page_preview, true);
+  assert.equal(body.reply_markup.inline_keyboard[0][0].url, 'https://x/1');
+});
+
+await test('неверный токен объясняется по-человечески', async () => {
+  const { requester } = capturingRequester({ status: 401, body: JSON.stringify({ ok: false, error_code: 401, description: 'Unauthorized' }) });
+  const client = new TelegramClient({ token: TOKEN, requester });
+  await assert.rejects(() => client.getMe(), e => {
+    assert.ok(e instanceof TelegramError);
+    assert.equal(e.retryable, false);
+    assert.match(e.message, /Токен бота недействителен/);
+    assert.match(e.message, /BotFather/);
+    return true;
+  });
+  assert.equal(describeTelegramError(403, { description: 'Forbidden: bot was blocked by the user' }).retryable, false);
+  assert.match(describeTelegramError(403, { description: 'Forbidden: bot was blocked by the user' }).text, /Разблокировать/);
+  assert.equal(describeTelegramError(400, { description: 'Bad Request: chat not found' }).retryable, false);
+  assert.equal(describeTelegramError(429, { parameters: { retry_after: 30 } }).retryAfter, 30);
+  assert.equal(describeTelegramError(500, {}).retryable, true);
+  assert.match(describeTelegramError(409, { description: 'Conflict: can\'t use getUpdates method while webhook is active' }).text, /webhook/);
+});
+
+await test('токен вырезается из текста ошибки', async () => {
+  const { requester } = capturingRequester({
+    status: 400,
+    body: JSON.stringify({ ok: false, error_code: 400, description: 'Bad Request: weird ' + TOKEN }),
+  });
+  const client = new TelegramClient({ token: TOKEN, requester });
+  await assert.rejects(() => client.getMe(), e => {
+    assert.ok(!e.message.includes(TOKEN), 'токен утёк в текст ошибки: ' + e.message);
+    assert.match(e.message, /\*\*\*/);
+    return true;
+  });
+});
+
+await test('сетевые ошибки переводятся в понятные слова', () => {
+  assert.match(describeNetworkError({ code: 'ETIMEDOUT' }), /провайдер закрывает доступ|VPN/);
+  assert.match(describeNetworkError({ code: 'ECONNREFUSED' }), /прокси|VPN/i);
+  assert.match(describeNetworkError({ code: 'ENOTFOUND' }), /DNS/);
+  assert.match(describeNetworkError({ code: 'ECONNRESET' }), /оборвалось/);
+  assert.match(describeNetworkError({ code: 'SELF_SIGNED_CERT_IN_CHAIN' }), /подменяют/);
+  assert.match(describeNetworkError(new ProxyError('Прокси не ответил')), /Прокси не ответил/);
+});
+
+await test('getUpdates запрашивает последние события без подтверждения', async () => {
+  const { calls, requester } = capturingRequester({ status: 200, body: JSON.stringify({ ok: true, result: [] }) });
+  const client = new TelegramClient({ token: TOKEN, requester });
+  await client.getUpdates({ limit: 100, timeout: 0 });
+  const body = typeof calls[0].body === 'string' ? JSON.parse(calls[0].body) : calls[0].body;
+  assert.equal(body.limit, 100);
+  assert.equal(body.timeout, 0);
+  assert.equal(body.offset, undefined);
+});
+
+await test('клиент отказывается отправлять токен по открытому http не на localhost', () => {
+  assert.throws(() => new TelegramClient({ token: TOKEN, baseUrl: 'http://api.telegram.org' }), /только по https/);
+  assert.doesNotThrow(() => new TelegramClient({ token: TOKEN, baseUrl: 'http://127.0.0.1:1234' }));
+});
+
+await test('токен чистится и проверяется на формат', () => {
+  assert.equal(cleanToken('  123456789:abc\n'), '123456789:abc');
+  assert.equal(looksLikeToken(TOKEN), true);
+  assert.equal(looksLikeToken('AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw'), false, 'без номера бота — не токен');
+  assert.equal(looksLikeToken('короткий'), false);
+  assert.equal(maskToken(TOKEN), '…Dsaw');
+});
+
+// ── прокси ────────────────────────────────────────────────────────────────────
+await test('адрес прокси разбирается в понятную структуру', () => {
+  assert.deepEqual(parseProxy('127.0.0.1:10809'), { protocol: 'http', host: '127.0.0.1', port: 10809, auth: null });
+  assert.deepEqual(parseProxy('http://10.0.0.5:3128'), { protocol: 'http', host: '10.0.0.5', port: 3128, auth: null });
+  const s = parseProxy('socks5://user:pa%40ss@127.0.0.1:10808');
+  assert.deepEqual({ protocol: s.protocol, port: s.port, user: s.auth.user, pass: s.auth.pass }, {
+    protocol: 'socks5', port: 10808, user: 'user', pass: 'pa@ss',
+  });
+  assert.equal(parseProxy(''), null);
+  assert.equal(parseProxy(null), null);
+  assert.throws(() => parseProxy('https://127.0.0.1:10809'), /Поддерживаются прокси http/);
+  assert.equal(describeProxy(parseProxy('socks5://127.0.0.1:10808')), 'socks5://127.0.0.1:10808');
+  assert.equal(describeProxy(parseProxy('http://user:secret@127.0.0.1:10809')), 'http://user@127.0.0.1:10809');
+});
+
+// ── разбор обновлений Telegram ────────────────────────────────────────────────
+await test('из сообщения боту достаётся личный чат', () => {
+  const c = candidateFromUpdate({
+    update_id: 1,
+    message: {
+      message_id: 5,
+      date: 100,
+      chat: { id: 555, type: 'private', first_name: 'Иван', last_name: 'Петров', username: 'ivan' },
+      text: 'привет',
+    },
+  });
+  assert.deepEqual({ kind: c.kind, id: c.id, title: c.title, username: c.username }, {
+    kind: 'user', id: 555, title: 'Иван Петров', username: 'ivan',
+  });
+});
+
+await test('групповой чат отличается от личного и сохраняет отрицательный id', () => {
+  const c = candidateFromUpdate({
+    message: { date: 7, chat: { id: -1009876543210, type: 'supergroup', title: 'Дорожники' } },
+  });
+  assert.equal(c.kind, 'chat');
+  assert.equal(c.id, -1009876543210);
+  assert.equal(c.title, 'Дорожники');
+});
+
+await test('пост в канале и добавление бота в чат тоже дают кандидата', () => {
+  const post = candidateFromUpdate({ channel_post: { date: 3, chat: { id: -100777, type: 'channel', title: 'Новости' } } });
+  assert.equal(post.kind, 'chat');
+  assert.equal(post.title, 'Новости');
+  const added = candidateFromUpdate({ my_chat_member: { date: 4, chat: { id: -100555, type: 'group', title: 'Отдел' } } });
+  assert.equal(added.id, -100555);
+  assert.equal(candidateFromUpdate({ update_id: 9 }), null);
+  assert.equal(candidateFromUpdate(null), null);
+});
+
+// ── сценарии уведомлений ──────────────────────────────────────────────────────
+function makeHarness({ meError, sendError, updates, proxyError } = {}) {
+  const files = {};
+  const cycles = [];
+  let clock = new Date(2026, 11, 13, 10, 0, 0).getTime();
+  let snapshot = null;
+  let pendingError = sendError || null;
+  const sends = [];
+  const created = [];
+  const clientFactory = (token, proxy) => {
+    const client = {
+      token,
+      proxy,
+      async getMe() {
+        if (meError) throw meError;
+        return { id: 424242, first_name: 'Тест-бот', username: 'test_bot' };
+      },
+      async getUpdates() {
+        if (proxyError) throw proxyError;
+        return updates || [];
+      },
+      async sendMessage(params) {
+        sends.push(params);
+        if (pendingError) {
+          const e = pendingError;
+          pendingError = null;
+          throw e;
+        }
+        return { ok: true, result: { message_id: sends.length } };
+      },
+    };
+    created.push(client);
+    return client;
+  };
+  const alerts = new Alerts({
+    load: name => (name in files ? JSON.parse(JSON.stringify(files[name])) : null),
+    save: (name, value) => { files[name] = JSON.parse(JSON.stringify(value)); },
+    clientFactory,
+    log: () => {},
+    onEvent: st => cycles.push(st),
+    now: () => clock,
+    sleep: async ms => { clock += Math.max(1, ms); },
+    getSnapshot: () => snapshot,
+  });
+  return {
+    alerts,
+    files,
+    sends,
+    created,
+    cycles,
+    get clock() { return clock; },
+    advance(ms) { clock += ms; },
+    setSnapshot(s) { snapshot = s; },
+    failNext(e) { pendingError = e; },
+  };
+}
+
+const SNAP = {
+  keyword: 'ремонт автомобильных дорог',
+  matched: 2,
+  items: [
+    { num: 'A1', object: 'Ремонт дороги', deadline: '20.12.2026', link: 'https://x/1', price: 1000 },
+    { num: 'A2', object: 'Ремонт моста', deadline: '21.12.2026', link: 'https://x/2', price: 2000 },
+  ],
+};
+
+await test('подключение бота сохраняет имя и не показывает токен наружу', async () => {
+  const h = makeHarness();
+  const r = await h.alerts.connect(TOKEN);
+  assert.equal(r.status.hasToken, true);
+  assert.equal(r.status.bot.username, 'test_bot');
+  const text = JSON.stringify(r.status);
+  assert.ok(!text.includes(TOKEN), 'токен утёк в статус');
+  assert.equal(h.alerts.config.token, TOKEN);
+});
+
+await test('плохой токен не сохраняется и объясняет причину', async () => {
+  const h = makeHarness({ meError: new TelegramError('Токен бота недействителен.', { status: 401 }) });
+  await assert.rejects(() => h.alerts.connect(TOKEN), /недействителен/);
+  assert.equal(h.alerts.config.token, '');
+});
+
+await test('мусор вместо токена отсекается до обращения к сети', async () => {
+  const h = makeHarness();
+  await assert.rejects(() => h.alerts.connect('https://t.me/kostroma_bot'), /не похоже на токен/);
+  assert.equal(h.created.length, 0, 'в сеть ходить не должны');
+});
+
+await test('привязка чата ставит базовую линию — старые закупки не заваливают Telegram', async () => {
+  const h = makeHarness();
+  await h.alerts.connect(TOKEN);
+  h.setSnapshot(SNAP);
+  const r = await h.alerts.bind({ kind: 'user', id: 555, title: 'Иван' });
+  assert.equal(r.ok, true);
+  assert.equal(r.hello, true);
+  assert.equal(h.sends.length, 1, 'должно уйти только приветствие');
+  assert.equal(h.sends[0].chatId, 555);
+  assert.equal(h.alerts.status().sentTotal, 2, 'обе текущие закупки помечены известными');
+  assert.equal(h.alerts.status().enabled, true);
+});
+
+await test('новая закупка уходит в Telegram один раз', async () => {
+  const h = makeHarness();
+  await h.alerts.connect(TOKEN);
+  h.setSnapshot(SNAP);
+  await h.alerts.bind({ kind: 'user', id: 555, title: 'Иван' });
+  h.sends.length = 0;
+
+  const next = {
+    ...SNAP,
+    matched: 3,
+    items: [...SNAP.items, { num: 'A3', object: 'Ремонт тротуара', deadline: '22.12.2026', link: 'https://x/3', price: 3000 }],
+  };
+  h.setSnapshot(next);
+  const r = await h.alerts.runCycle(next);
+  assert.equal(r.sent, 1);
+  assert.equal(h.sends.length, 1);
+  assert.match(h.sends[0].text, /Ремонт тротуара/);
+  assert.equal(h.sends[0].replyMarkup.inline_keyboard[0][0].url, 'https://x/3');
+
+  const again = await h.alerts.runCycle(next);
+  assert.equal(again.sent, 0, 'повторно то же сообщение уходить не должно');
+  assert.equal(h.sends.length, 1);
+});
+
+await test('выключенные уведомления ничего не отправляют', async () => {
+  const h = makeHarness();
+  await h.alerts.connect(TOKEN);
+  h.setSnapshot(SNAP);
+  await h.alerts.bind({ kind: 'chat', id: -100500, title: 'Группа' });
+  await h.alerts.setEnabled(false);
+  h.sends.length = 0;
+  const r = await h.alerts.runCycle({ ...SNAP, items: [...SNAP.items, { num: 'A9', object: 'x', deadline: '25.12.2026' }] });
+  assert.equal(r.sent, 0);
+  assert.equal(h.sends.length, 0);
+});
+
+await test('сетевой сбой кладёт закупку в очередь и повторяет позже', async () => {
+  const h = makeHarness();
+  await h.alerts.connect(TOKEN);
+  h.setSnapshot(SNAP);
+  await h.alerts.bind({ kind: 'user', id: 555, title: 'Иван' });
+  h.sends.length = 0;
+  h.failNext(new TelegramError('Telegram не ответил', { retryable: true }));
+
+  const next = { ...SNAP, items: [...SNAP.items, { num: 'B1', object: 'Новая дорога', deadline: '24.12.2026', link: 'https://x/4' }] };
+  h.setSnapshot(next);
+  const r1 = await h.alerts.runCycle(next);
+  assert.equal(r1.sent, 0);
+  assert.equal(r1.failed, 1);
+  assert.equal(h.alerts.status().queued, 1);
+  assert.ok(h.alerts.status().lastError);
+
+  h.advance(31_000); // прошло время повтора
+  const r2 = await h.alerts.runCycle(next);
+  assert.equal(r2.sent, 1, 'повтор должен пройти');
+  assert.equal(h.alerts.status().queued, 0);
+  assert.match(h.sends[h.sends.length - 1].text, /Новая дорога/);
+});
+
+await test('Telegram просит подождать — ждём ровно retry_after', async () => {
+  const h = makeHarness();
+  await h.alerts.connect(TOKEN);
+  h.setSnapshot(SNAP);
+  await h.alerts.bind({ kind: 'user', id: 555, title: 'Иван' });
+  h.sends.length = 0;
+  h.failNext(new TelegramError('Telegram ограничил частоту сообщений', { status: 429, retryable: true, retryAfter: 40 }));
+
+  const next = { ...SNAP, items: [...SNAP.items, { num: 'R1', object: 'Лимит', deadline: '24.12.2026' }] };
+  h.setSnapshot(next);
+  await h.alerts.runCycle(next);
+  assert.equal(h.alerts.status().queued, 1);
+
+  h.advance(30_000); // прошло 30 с — ещё рано, назадок рассчитан на 40 с
+  await h.alerts.runCycle(next);
+  assert.equal(h.alerts.status().queued, 1, 'до retry_after повторять нельзя');
+
+  h.advance(15_000);
+  const r = await h.alerts.runCycle(next);
+  assert.equal(r.sent, 1, 'после retry_after повтор должен пройти');
+  assert.equal(h.alerts.status().queued, 0);
+});
+
+await test('очередь и свежая отправка не дублируют одну закупку', async () => {
+  const h = makeHarness();
+  await h.alerts.connect(TOKEN);
+  h.setSnapshot(SNAP);
+  await h.alerts.bind({ kind: 'user', id: 555, title: 'Иван' });
+  h.sends.length = 0;
+  // первая попытка не удалась — закупка в очереди
+  h.failNext(new TelegramError('нет сети', { retryable: true }));
+  const next = { ...SNAP, items: [...SNAP.items, { num: 'Q1', object: 'Очередь', deadline: '24.12.2026' }] };
+  h.setSnapshot(next);
+  await h.alerts.runCycle(next);
+  assert.equal(h.alerts.status().queued, 1);
+  h.sends.length = 0; // первая (неудачная) попытка уже зафиксирована
+  // сеть починилась: повтор из очереди и «свежий» проход не должны дать два сообщения
+  h.advance(31_000);
+  const r = await h.alerts.runCycle(next);
+  assert.equal(r.sent, 1);
+  assert.equal(h.sends.length, 1);
+  assert.equal(h.alerts.status().queued, 0);
+});
+
+await test('просроченная закупка не отправляется из очереди', async () => {
+  const h = makeHarness();
+  await h.alerts.connect(TOKEN);
+  h.setSnapshot(SNAP);
+  await h.alerts.bind({ kind: 'user', id: 555, title: 'Иван' });
+  h.sends.length = 0;
+  h.failNext(new TelegramError('нет сети', { retryable: true }));
+  const soon = { ...SNAP, items: [...SNAP.items, { num: 'E1', object: 'Скоро закроется', deadline: '20.12.2026' }] };
+  await h.alerts.runCycle(soon);
+  assert.equal(h.alerts.status().queued, 1);
+  h.advance(10 * 86_400_000); // прошло 10 дней, срок подачи истёк
+  const r = await h.alerts.flushOnly();
+  assert.equal(r.sent, 0);
+  assert.equal(h.alerts.status().queued, 0);
+});
+
+await test('сообщения не уходят пачкой: между отправками держится пауза', async () => {
+  const h = makeHarness();
+  await h.alerts.connect(TOKEN);
+  h.setSnapshot(SNAP);
+  await h.alerts.bind({ kind: 'user', id: 555, title: 'Иван' });
+  const t0 = h.clock;
+  await h.alerts.test();
+  await h.alerts.test();
+  await h.alerts.test();
+  const spent = h.clock - t0;
+  assert.ok(spent >= 2 * 1100, 'три сообщения подряд должны занять минимум 2,2 с, а заняли ' + spent + ' мс');
+});
+
+await test('смена поиска не тащит очередь и не заваливает чат старыми закупками', async () => {
+  const h = makeHarness();
+  await h.alerts.connect(TOKEN);
+  h.setSnapshot(SNAP);
+  await h.alerts.bind({ kind: 'user', id: 555, title: 'Иван' });
+  h.failNext(new TelegramError('нет сети', { retryable: true }));
+  await h.alerts.runCycle({ ...SNAP, items: [...SNAP.items, { num: 'K1', object: 'Старая тема', deadline: '24.12.2026' }] });
+  assert.equal(h.alerts.status().queued, 1);
+
+  const other = { keyword: 'щебень', matched: 1, items: [{ num: 'K2', object: 'Щебень', deadline: '25.12.2026' }] };
+  h.setSnapshot(other);
+  h.sends.length = 0;
+  const r = await h.alerts.runCycle(other);
+  assert.equal(r.baseline, true, 'новый поиск принимается за базовую линию');
+  assert.equal(r.sent, 0, 'старые закупки нового поиска не шлём пачкой');
+  assert.equal(h.alerts.status().queued, 0, 'очередь прошлой темы должна очищаться');
+  assert.equal(h.sends.length, 0);
+  assert.equal(h.alerts.status().sentTotal, 3, 'все текущие закупки нового поиска помечены известными');
+
+  // а следующая новая закупка уже приходит
+  const next = { ...other, items: [...other.items, { num: 'K3', object: 'Новый щебень', deadline: '26.12.2026' }] };
+  h.setSnapshot(next);
+  const r2 = await h.alerts.runCycle(next);
+  assert.equal(r2.sent, 1);
+  assert.match(h.sends[0].text, /Новый щебень/);
+});
+
+await test('первый цикл после перехода на три темы — базовая линия, без пачки сообщений', async () => {
+  const h = makeHarness();
+  await h.alerts.connect(TOKEN);
+  h.setSnapshot(SNAP);
+  await h.alerts.bind({ kind: 'user', id: 555, title: 'Иван' });
+  h.sends.length = 0;
+  // так выглядело состояние до обновления: lastSearchKey ещё не было
+  delete h.alerts.state.lastSearchKey;
+  const topics = {
+    keyword: 'Дороги, Благоустройство, Зимнее содержание',
+    searchKey: 'topics',
+    search: { mode: 'topics', topics: ['roads', 'improvement', 'winter'] },
+    matched: 2,
+    items: [
+      { num: 'T1', object: 'Благоустройство парка', regionTitle: 'Ярославская область', topicTitles: ['Благоустройство'], deadline: '23.12.2026' },
+      { num: 'T2', object: 'Расчистка снега', regionTitle: 'Ивановская область', topicTitles: ['Зимнее содержание'], deadline: '24.12.2026' },
+    ],
+  };
+  h.setSnapshot(topics);
+  const r = await h.alerts.runCycle(topics);
+  assert.equal(r.baseline, true);
+  assert.equal(r.sent, 0);
+  assert.equal(h.sends.length, 0, 'старые закупки трёх тем не должны прийти пачкой');
+  assert.equal(h.alerts.status().lastSearchKey, 'topics');
+  // следующая новая — приходит
+  const next = { ...topics, items: [...topics.items, { num: 'T3', object: 'Новый тротуар', regionTitle: 'Костромская область', topicTitles: ['Благоустройство'], deadline: '25.12.2026' }] };
+  h.setSnapshot(next);
+  const r2 = await h.alerts.runCycle(next);
+  assert.equal(r2.sent, 1);
+  assert.match(h.sends[0].text, /Новый тротуар/);
+});
+
+await test('ошибка «бот заблокирован» не съедает уведомление и видна на странице', async () => {
+  const h = makeHarness();
+  await h.alerts.connect(TOKEN);
+  h.setSnapshot(SNAP);
+  await h.alerts.bind({ kind: 'user', id: 555, title: 'Иван' });
+  h.sends.length = 0;
+  h.failNext(new TelegramError('Вы заблокировали бота, поэтому он не может писать.', { status: 403, retryable: false }));
+
+  const next = { ...SNAP, items: [...SNAP.items, { num: 'C1', object: 'Мост', deadline: '24.12.2026' }] };
+  h.setSnapshot(next);
+  const r = await h.alerts.runCycle(next);
+  assert.equal(r.failed, 1);
+  assert.ok(r.error, 'ошибка должна быть видна на странице');
+  assert.equal(h.alerts.status().queued, 0);
+  assert.match(h.alerts.status().lastError, /заблокировали/);
+  assert.equal(h.alerts.status().sentTotal, 2, 'закупка не должна считаться отправленной');
+});
+
+await test('закупка с истёкшим сроком не уходит в Telegram', async () => {
+  const h = makeHarness();
+  await h.alerts.connect(TOKEN);
+  h.setSnapshot(SNAP);
+  await h.alerts.bind({ kind: 'user', id: 555, title: 'Иван' });
+  h.sends.length = 0;
+  const stale = { ...SNAP, items: [{ num: 'D1', object: 'Старая дорога', deadline: '01.01.2026' }] };
+  h.setSnapshot(stale);
+  const r = await h.alerts.runCycle(stale);
+  assert.equal(r.sent, 0);
+  assert.equal(h.sends.length, 0);
+});
+
+await test('смена токена сбрасывает привязку к чату (другой бот — другие чаты)', async () => {
+  const h = makeHarness();
+  await h.alerts.connect(TOKEN);
+  h.setSnapshot(SNAP);
+  await h.alerts.bind({ kind: 'user', id: 555, title: 'Иван' });
+  assert.ok(h.alerts.config.target);
+  await h.alerts.connect('987654321:' + 'B'.repeat(35));
+  assert.equal(h.alerts.config.target, null);
+  assert.equal(h.alerts.status().configured, false);
+});
+
+await test('«найти чат» разбирает сообщения боту и не выдумывает чаты', async () => {
+  const h = makeHarness({
+    updates: [{
+      update_id: 1,
+      message: { message_id: 1, date: 1000, chat: { id: 42, type: 'private', first_name: 'Пётр' }, text: 'привет' },
+    }],
+  });
+  await h.alerts.connect(TOKEN);
+  const list = await h.alerts.discover();
+  assert.equal(list.length, 1);
+  assert.equal(list[0].kind, 'user');
+  assert.equal(list[0].id, 42);
+});
+
+await test('если Telegram недоступен, «найти чат» объясняет причину', async () => {
+  const h = makeHarness({ proxyError: new TelegramError('Не удалось соединиться с api.telegram.org (соединение не устанавливается). Включите VPN и укажите прокси.') });
+  await h.alerts.connect(TOKEN);
+  await assert.rejects(() => h.alerts.discover(), /api\.telegram\.org/);
+});
+
+await test('привязка до первого сканирования не заваливает Telegram старыми закупками', async () => {
+  const h = makeHarness();
+  await h.alerts.connect(TOKEN);
+  h.setSnapshot(null); // сервер ещё не закончил первое сканирование
+  await h.alerts.bind({ kind: 'user', id: 555, title: 'Иван' });
+  h.sends.length = 0;
+  // первое сканирование: в списке сразу две «старые» закупки
+  const r = await h.alerts.runCycle(SNAP);
+  assert.equal(r.sent, 0, 'по уже существующим закупкам писать не должны');
+  assert.equal(h.sends.length, 0);
+  assert.equal(h.alerts.status().baselineAt != null, true);
+  // а следующая новая — уже уходит
+  const next = { ...SNAP, items: [...SNAP.items, { num: 'N1', object: 'Новый мост', deadline: '26.12.2026' }] };
+  const r2 = await h.alerts.runCycle(next);
+  assert.equal(r2.sent, 1);
+  assert.match(h.sends[0].text, /Новый мост/);
+});
+
+await test('статус всегда отдаёт «выключено» вместо ошибок при пустой настройке', () => {
+  const h = makeHarness();
+  const st = h.alerts.status();
+  assert.equal(st.configured, false);
+  assert.equal(st.hasToken, false);
+  assert.equal(st.enabled, false);
+  assert.equal(st.sentTotal, 0);
+  assert.equal(st.proxy.configured, false);
+  assert.equal(st.proxy.label, 'напрямую');
+});
+
+await test('тест-сообщение не помечает закупки отправленными', async () => {
+  const h = makeHarness();
+  await h.alerts.connect(TOKEN);
+  h.setSnapshot(SNAP);
+  await h.alerts.bind({ kind: 'user', id: 555, title: 'Иван' });
+  h.sends.length = 0;
+  const before = h.alerts.status().sentTotal;
+  await h.alerts.test();
+  assert.equal(h.sends.length, 1);
+  assert.match(h.sends[0].text, /Проверка связи/);
+  assert.equal(h.alerts.status().sentTotal, before);
+});
+
+await test('прокси из настроек сохраняется, проверяется и попадает в клиент', async () => {
+  const h = makeHarness();
+  await h.alerts.connect(TOKEN, 'socks5://127.0.0.1:10808');
+  assert.equal(h.alerts.status().proxy.configured, true);
+  assert.equal(h.alerts.status().proxy.label, 'socks5://127.0.0.1:10808');
+  assert.equal(h.alerts.status().proxy.source, 'config');
+  // клиент получает уже разобранный прокси, а не строку
+  assert.equal(h.created[h.created.length - 1].proxy.protocol, 'socks5');
+  assert.equal(h.created[h.created.length - 1].proxy.port, 10808);
+
+  await assert.rejects(() => h.alerts.setProxy('https://127.0.0.1:10809'), /Поддерживаются прокси http/);
+
+  const cleared = await h.alerts.setProxy('');
+  assert.equal(cleared.status.proxy.configured, false);
+  assert.equal(cleared.status.proxy.label, 'напрямую');
+});
+
+await test('прокси можно задать переменной окружения', async () => {
+  const h = makeHarness();
+  process.env.TELEGRAM_PROXY = 'http://127.0.0.1:10809';
+  try {
+    const st = h.alerts.status();
+    assert.equal(st.proxy.configured, true);
+    assert.equal(st.proxy.source, 'env');
+    assert.equal(st.proxy.value, '', 'в поле страницы остаётся пусто — прокси из окружения');
+  } finally {
+    delete process.env.TELEGRAM_PROXY;
+  }
+});
+
+await test('фабрика по умолчанию действительно передаёт прокси в клиент', () => {
+  // именно эту связку ломал прошлый баг: прокси сохранялся, но клиент ходил напрямую
+  const files = {
+    'telegram.json': { token: TOKEN, proxy: 'socks5://127.0.0.1:10808', enabled: false },
+  };
+  const alerts = new Alerts({
+    load: name => (name in files ? JSON.parse(JSON.stringify(files[name])) : null),
+    save: () => {},
+    log: () => {},
+  });
+  const client = alerts.client;
+  assert.equal(client.proxy.protocol, 'socks5');
+  assert.equal(client.proxy.host, '127.0.0.1');
+  assert.equal(client.proxy.port, 10808);
+});
+
+await test('«забыть бота» стирает токен, чат и прокси', async () => {
+  const h = makeHarness();
+  await h.alerts.connect(TOKEN, 'http://127.0.0.1:10809');
+  await h.alerts.bind({ kind: 'user', id: 555, title: 'Иван' });
+  const r = await h.alerts.forget();
+  assert.equal(r.status.hasToken, false);
+  assert.equal(r.status.target, null);
+  assert.equal(r.status.proxy.configured, false);
+  assert.equal(h.files['telegram.json'].token, '');
+});
+
+await test('ответ на команду уходит туда, откуда спросили, и не трогает журнал отправленного', async () => {
+  const h = makeHarness();
+  await h.alerts.connect(TOKEN);
+  h.setSnapshot(SNAP);
+  await h.alerts.bind({ kind: 'user', id: 555, title: 'Иван' });
+  h.sends.length = 0;
+  const before = h.alerts.status().sentTotal;
+
+  await h.alerts.sendTo(555, { text: 'список закупок' });
+  assert.equal(h.sends.length, 1);
+  assert.equal(h.sends[0].chatId, 555);
+  assert.equal(h.sends[0].text, 'список закупок');
+  assert.equal(h.alerts.status().sentTotal, before, 'ответ на команду не помечает закупки отправленными');
+
+  await assert.rejects(() => h.alerts.sendTo(0, { text: 'некуда' }), /чат/i);
+});
+
+// ── итог ──────────────────────────────────────────────────────────────────────
+if (failed) {
+  console.log(`\nПРОВАЛЕНО: ${failed} из ${passed + failed}`);
+  process.exit(1);
+}
+console.log(`\nOK: ${passed} проверок уведомлений в Telegram`);

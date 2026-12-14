@@ -1,0 +1,734 @@
+// Проверки команд бота в Telegram: разбор сообщений, тексты ответов и опрос
+// getUpdates. Сеть не используется — клиент подменяется заглушкой.
+import assert from 'node:assert/strict';
+import { parseCommand, BotCommands, COMMANDS_FILE, ALLOWED_UPDATES, cleanKeyword } from '../lib/commands.mjs';
+import {
+  buildDeadlineMessages,
+  buildHelpMessage,
+  buildListMessages,
+  buildNoDataMessage,
+  buildUnknownCommandMessage,
+  formatUptime,
+  pickByDeadline,
+} from '../lib/notify.mjs';
+import { mergeCandidates } from '../lib/alerts.mjs';
+
+let passed = 0;
+let failed = 0;
+async function test(name, fn) {
+  try {
+    const r = fn();
+    if (r && typeof r.then === 'function') await r;
+    passed++;
+    console.log('  ok   ' + name);
+  } catch (e) {
+    failed++;
+    console.log('  FAIL ' + name + '\n       ' + (e && e.stack ? e.stack.split('\n').slice(0, 4).join('\n       ') : e));
+  }
+}
+
+const TOKEN = '123456789:' + 'AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw'.slice(0, 35);
+// Утро 13.12.2026 — от этой даты считаются сроки подачи.
+const NOW = new Date(2026, 11, 13, 10, 0, 0).getTime();
+const BOT = { id: 123456789, name: 'Закупки Костромы', username: 'kostroma_bot' };
+
+const SNAP = {
+  keyword: 'ремонт автомобильных дорог',
+  matched: 4,
+  scanned: 120,
+  durationMs: 41_000,
+  updatedAtLocal: '13.12.2026 09:59',
+  items: [
+    { num: 'A1', object: 'Ремонт дороги', deadline: '13.12.2026', link: 'https://x/1', price: 1000 },
+    { num: 'A2', object: 'Ремонт моста', deadline: '14.12.2026', link: 'https://x/2', price: 2_000_000 },
+    { num: 'A3', object: 'Ремонт тротуара', deadline: '19.12.2026', link: 'https://x/3', price: 3000 },
+    { num: 'A4', object: 'Ремонт развязки', deadline: '25.12.2026', link: 'https://x/4', price: 4000 },
+  ],
+};
+
+const TOPICS_SEARCH = {
+  mode: 'topics', label: 'Дороги, Благоустройство, Зимнее содержание', customQuery: '',
+  detectedTopic: null, topics: ['roads', 'improvement', 'winter'],
+  queries: [{ topic: 'roads', query: 'ремонт автомобильных дорог' }],
+};
+
+// ── заглушка клиента: как Bot API, только без сети ────────────────────────────
+function makeClient(store) {
+  return {
+    async getUpdates(params = {}) {
+      store.getUpdates.push({ ...params });
+      const offset = Number(params.offset) || 0;
+      const limit = Number(params.limit) || 100;
+      return store.pending.filter(u => (Number(u.update_id) || 0) >= offset).slice(0, limit);
+    },
+    async sendMessage(params = {}) {
+      store.sent.push({ chatId: Number(params.chat_id), text: String(params.text || '') });
+      return { message_id: store.sent.length, chat: { id: Number(params.chat_id) } };
+    },
+    async setMyCommands(commands) {
+      store.menus.push(JSON.parse(JSON.stringify(commands)));
+      return true;
+    },
+  };
+}
+
+function makePoller({
+  snapshot = SNAP,
+  targetId = 555,
+  token = TOKEN,
+  pending = [],
+  runtime = null,
+  refresh = null,
+  setKeyword = null,
+  setTopics = null,
+  setEnabled = null,
+} = {}) {
+  const files = {};
+  const store = { pending, sent: [], getUpdates: [], menus: [] };
+  const calls = { refresh: 0, keywords: [], topics: 0, enabled: [] };
+  const runtimeState = runtime || {
+    refreshing: false,
+    error: null,
+    nextRefreshAt: NOW + 12 * 60_000,
+    keyword: (snapshot && snapshot.keyword) || '',
+    search: (snapshot && snapshot.search) || null,
+  };
+  const alerts = {
+    config: {
+      token,
+      target: targetId ? { kind: 'user', id: targetId, title: 'Павел' } : null,
+      enabled: true,
+    },
+    bot: BOT,
+    state: { lastKeyword: (snapshot && snapshot.keyword) || '' },
+    client: null,
+    records: [],
+    status() {
+      return {
+        configured: true,
+        enabled: true,
+        queued: 0,
+        target: { kind: 'user', id: 555, title: 'Павел' },
+        lastError: null,
+      };
+    },
+    async sendTo(chatId, msg) {
+      store.sent.push({ chatId: Number(chatId), text: String((msg && msg.text) || '') });
+      return { message_id: store.sent.length };
+    },
+    async bind({ kind, id, title, username } = {}) {
+      this.config.target = {
+        kind: kind === 'chat' ? 'chat' : 'user',
+        id: Number(id),
+        title: String(title || ''),
+        username: String(username || ''),
+      };
+      this.config.enabled = true;
+      store.sent.push({ chatId: Number(id), text: 'Привет! Я на связи.' });
+      return { ok: true, status: this.status() };
+    },
+    record(kind, data) {
+      this.records.push({ kind, data });
+    },
+  };
+  const client = makeClient(store);
+  const bot = new BotCommands({
+    alerts,
+    getSnapshot: () => snapshot,
+    runtime: () => runtimeState,
+    refresh: async () => { calls.refresh += 1; return refresh ? refresh() : { ok: true }; },
+    setKeyword: async kw => {
+      calls.keywords.push(kw);
+      runtimeState.search = {
+        mode: 'custom', label: kw, customQuery: kw, detectedTopic: null,
+        topics: ['custom'], searchKey: 'custom:' + kw, queries: [{ topic: 'custom', query: kw }],
+      };
+      return setKeyword ? setKeyword(kw) : { ok: true, keyword: kw };
+    },
+    setTopics: async () => {
+      calls.topics += 1;
+      runtimeState.search = TOPICS_SEARCH;
+      return setTopics ? setTopics() : { ok: true, search: TOPICS_SEARCH };
+    },
+    setEnabled: async enabled => { calls.enabled.push(enabled); return setEnabled ? setEnabled(enabled) : { ok: true }; },
+    load: name => (name in files ? JSON.parse(JSON.stringify(files[name])) : null),
+    save: (name, value) => { files[name] = JSON.parse(JSON.stringify(value)); },
+    log: () => {},
+    now: () => NOW,
+    sleep: async () => {},
+    clientFactory: () => client,
+  });
+  return { bot, store, alerts, files, client, calls, runtimeState };
+}
+
+let seq = 0;
+function update(chatId, text, updateId = null, extra = {}) {
+  seq += 1;
+  const id = updateId == null ? 1000 + seq : updateId;
+  return {
+    update_id: id,
+    message: {
+      message_id: id,
+      date: Math.floor(NOW / 1000),
+      chat: { id: chatId, type: chatId > 0 ? 'private' : 'group', first_name: 'Павел', title: 'Павел' },
+      text,
+      ...extra,
+    },
+  };
+}
+
+// ── разбор команд ─────────────────────────────────────────────────────────────
+await test('/list и /today распознаются', () => {
+  assert.equal(parseCommand('/list').name, 'list');
+  assert.equal(parseCommand('/today').name, 'today');
+  assert.equal(parseCommand('/week').name, 'week');
+  assert.equal(parseCommand('/help').name, 'help');
+  assert.equal(parseCommand('/start').name, 'help');
+});
+
+await test('команду с @ботом понимаем только свою', () => {
+  assert.equal(parseCommand('/list@kostroma_bot', { botUsername: 'kostroma_bot' }).name, 'list');
+  assert.equal(parseCommand('/LIST@KOSTROMA_BOT', { botUsername: 'kostroma_bot' }).name, 'list');
+  assert.equal(parseCommand('/list@other_bot', { botUsername: 'kostroma_bot' }), null);
+});
+
+await test('по-русски без слэша тоже работает', () => {
+  assert.equal(parseCommand('список').name, 'list');
+  assert.equal(parseCommand('Список!').name, 'list');
+  assert.equal(parseCommand('сроки').name, 'today');
+  assert.equal(parseCommand('НЕДЕЛЯ').name, 'week');
+  assert.equal(parseCommand('что умеешь').name, 'help');
+});
+
+await test('болтовня не считается командой, а незнакомая команда — считается', () => {
+  assert.equal(parseCommand('привет'), null);
+  assert.equal(parseCommand('а когда следующий ремонт?'), null);
+  assert.equal(parseCommand(''), null);
+  assert.equal(parseCommand(null), null);
+  assert.equal(parseCommand('/foo').name, 'unknown');
+});
+
+// ── тексты сроков ─────────────────────────────────────────────────────────────
+await test('/today показывает только сегодня и завтра', () => {
+  const msgs = buildDeadlineMessages(SNAP.items, { now: NOW, days: 1, kind: 'today' });
+  assert.equal(msgs.length, 1);
+  assert.match(msgs[0].text, /Сроки · сегодня и завтра/);
+  assert.match(msgs[0].text, /Ремонт дороги/);
+  assert.match(msgs[0].text, /Ремонт моста/);
+  assert.doesNotMatch(msgs[0].text, /тротуара/);
+  assert.match(msgs[0].text, /сегодня последний день/);
+  assert.match(msgs[0].text, /остался 1 день/);
+});
+
+await test('/week добирает до семи дней, но не дальше', () => {
+  const picked = pickByDeadline(SNAP.items, { days: 6, now: NOW });
+  assert.deepEqual(picked.map(x => x.item.num), ['A1', 'A2', 'A3']);
+  const msgs = buildDeadlineMessages(SNAP.items, { now: NOW, days: 6, kind: 'week' });
+  assert.match(msgs[0].text, /ближайшие 7 дней/);
+  assert.match(msgs[0].text, /Ремонт тротуара/);
+  assert.doesNotMatch(msgs[0].text, /развязки/);
+});
+
+await test('пустые сроки — понятный ответ, а не пустое сообщение', () => {
+  const today = buildDeadlineMessages([], { now: NOW, days: 1, kind: 'today' });
+  assert.match(today[0].text, /Сегодня и завтра ни одна закупка/);
+  assert.match(today[0].text, /\/list/);
+  const week = buildDeadlineMessages([], { now: NOW, days: 6, kind: 'week' });
+  assert.match(week[0].text, /В ближайшие 7 дней/);
+});
+
+await test('длинный перечень сроков режется по лимиту Telegram и ничего не теряет', () => {
+  const items = [];
+  for (let i = 1; i <= 40; i++) {
+    items.push({
+      num: 'N' + i,
+      object: 'Капитальный ремонт участка автомобильной дороги общего пользования №' + i + ' '.repeat(120),
+      deadline: '14.12.2026',
+      link: 'https://zakupki.gov.ru/' + i,
+      price: 1_000_000 + i,
+    });
+  }
+  const msgs = buildDeadlineMessages(items, { now: NOW, days: 1, kind: 'today' });
+  assert.ok(msgs.length > 1, 'должно получиться несколько сообщений');
+  for (const m of msgs) assert.ok(m.text.length <= 4096, 'сообщение длиннее лимита');
+  const all = msgs.map(m => m.text).join('\n');
+  for (let i = 1; i <= 40; i++) assert.match(all, new RegExp('№' + i + '\\b'));
+  assert.match(msgs[1].text, /Сроки · продолжение/);
+});
+
+await test('справка перечисляет команды, пустые данные и неизвестная команда — разные ответы', () => {
+  const help = buildHelpMessage({ keyword: 'ремонт дорог', count: 4 }).text;
+  assert.match(help, /\/list/);
+  assert.match(help, /\/today/);
+  assert.match(help, /\/week/);
+  assert.match(help, /\/help/);
+  assert.match(help, /ремонт дорог/);
+  assert.match(buildHelpMessage({}).text, /Данных пока нет/);
+
+  assert.match(buildNoDataMessage().text, /Первое сканирование/);
+  assert.match(buildUnknownCommandMessage().text, /\/help/);
+});
+
+// ── опрос и ответы ────────────────────────────────────────────────────────────
+await test('первое включение не переигрывает вчерашние команды', async () => {
+  const p = makePoller({ pending: [update(555, '/list', 100)] });
+  const r = await p.bot.pollOnce({ timeout: 0 });
+  assert.equal(r.backlog, true);
+  assert.equal(r.handled, 0);
+  assert.equal(p.store.sent.length, 0, 'накопленное до включения не должно отправляться');
+  assert.equal(p.files[COMMANDS_FILE].offset, 101, 'закладка должна встать за последним событием');
+});
+
+await test('на /list бот отвечает в привязанный чат и помечает команду в журнале', async () => {
+  const p = makePoller({ pending: [update(555, '/list', 100)] });
+  await p.bot.pollOnce({ timeout: 0 }); // закладка
+  p.store.pending.push(update(555, '/list', 101));
+  const r = await p.bot.pollOnce({ timeout: 0 });
+  assert.equal(r.handled, 1);
+  assert.equal(p.store.sent.length, 1);
+  assert.equal(p.store.sent[0].chatId, 555);
+  assert.match(p.store.sent[0].text, /Закупки сейчас/);
+  assert.match(p.store.sent[0].text, /Ремонт дороги/);
+  assert.match(p.store.sent[0].text, /Открыть в ЕИС/);
+  assert.equal(p.bot.status().stats.list, 1);
+  assert.equal(p.files[COMMANDS_FILE].offset, 102);
+  assert.ok(p.alerts.records.some(x => x.kind === 'command' && x.data.name === 'list'));
+});
+
+await test('повторный опрос не отвечает на ту же команду дважды', async () => {
+  const p = makePoller({ pending: [update(555, '/today', 200)] });
+  await p.bot.pollOnce({ timeout: 0 });
+  p.store.pending.push(update(555, '/today', 201));
+  await p.bot.pollOnce({ timeout: 0 });
+  const first = p.store.sent.length;
+  await p.bot.pollOnce({ timeout: 0 });
+  assert.equal(p.store.sent.length, first, 'команда обработана повторно');
+  assert.equal(first, 1);
+  assert.match(p.store.sent[0].text, /Ремонт моста/);
+  assert.doesNotMatch(p.store.sent[0].text, /развязки/);
+});
+
+await test('чужим бот не отвечает и закупки не показывает', async () => {
+  const p = makePoller({ pending: [] });
+  await p.bot.pollOnce({ timeout: 0 });
+  p.store.pending.push(update(999, '/list', 300));
+  await p.bot.pollOnce({ timeout: 0 });
+  assert.equal(p.store.sent.length, 0);
+  assert.equal(p.bot.status().stats.foreign, 1);
+});
+
+await test('обычная переписка не вызывает ответа — бот не навязчивый', async () => {
+  const p = makePoller({ pending: [] });
+  await p.bot.pollOnce({ timeout: 0 });
+  p.store.pending.push(update(555, 'привет, как дела?', 301));
+  await p.bot.pollOnce({ timeout: 0 });
+  assert.equal(p.store.sent.length, 0);
+});
+
+await test('незнакомая команда — подсказка, а не молчание', async () => {
+  const p = makePoller({ pending: [] });
+  await p.bot.pollOnce({ timeout: 0 });
+  p.store.pending.push(update(555, '/statistics', 302));
+  await p.bot.pollOnce({ timeout: 0 });
+  assert.equal(p.store.sent.length, 1);
+  assert.match(p.store.sent[0].text, /Не знаю такую команду/);
+  assert.equal(p.bot.status().stats.unknown, 1);
+});
+
+await test('/start присылает справку', async () => {
+  const p = makePoller({ pending: [] });
+  await p.bot.pollOnce({ timeout: 0 });
+  p.store.pending.push(update(555, '/start', 303));
+  await p.bot.pollOnce({ timeout: 0 });
+  assert.match(p.store.sent[0].text, /Что умеет этот бот/);
+  assert.equal(p.bot.status().stats.help, 1);
+});
+
+await test('пока данных ЕИС нет — /list честно говорит об этом', async () => {
+  const p = makePoller({ snapshot: null, pending: [] });
+  await p.bot.pollOnce({ timeout: 0 });
+  p.store.pending.push(update(555, '/list', 304));
+  await p.bot.pollOnce({ timeout: 0 });
+  assert.equal(p.store.sent.length, 1);
+  assert.match(p.store.sent[0].text, /Данных пока нет/);
+  assert.doesNotMatch(p.store.sent[0].text, /Закупки сейчас/);
+});
+
+await test('опрос задаёт offset и не просит лишние события', async () => {
+  const p = makePoller({ pending: [update(555, '/list', 400)] });
+  await p.bot.pollOnce({ timeout: 0 }); // закладка
+  p.store.pending.push(update(555, '/help', 401));
+  await p.bot.pollOnce({ timeout: 5 });
+  const last = p.store.getUpdates[p.store.getUpdates.length - 1];
+  assert.equal(last.offset, 401);
+  assert.equal(last.timeout, 5);
+  assert.deepEqual(last.allowedUpdates, ALLOWED_UPDATES);
+  assert.ok(last.timeoutMs > 5000, 'транспортный таймаут должен быть больше long polling');
+});
+
+await test('без выбранного чата опрос всё равно идёт: первая /start его привязывает', async () => {
+  const p = makePoller({ targetId: 0, pending: [update(555, '/start', 700)] });
+  const first = await p.bot.pollOnce({ timeout: 0 });
+  assert.equal(first.backlog, true, 'старое «непрочитанное» только запоминаем');
+  assert.equal(p.alerts.config.target, null);
+
+  p.store.pending.push(update(555, '/start', 701));
+  const second = await p.bot.pollOnce({ timeout: 0 });
+  assert.equal(second.handled, 1);
+  assert.equal(p.alerts.config.target.id, 555, 'первая /start из лички привязывает чат');
+  assert.equal(p.alerts.config.enabled, true);
+  assert.equal(p.store.sent.length, 1, 'бот отвечает приветствием');
+  assert.equal(p.store.sent[0].chatId, 555);
+  assert.equal(p.bot.status().stats.help, 1);
+});
+
+await test('без привязки случайная переписка и группа чат не привязывают', async () => {
+  const p = makePoller({ targetId: 0 });
+  await p.bot.pollOnce({ timeout: 0 });
+  p.store.pending.push(update(555, 'привет', 702));
+  p.store.pending.push(update(-100123, '/start', 703));
+  p.store.pending.push(update(555, '/status', 704));
+  const r = await p.bot.pollOnce({ timeout: 0 });
+  assert.equal(r.handled, 1, 'на /status без привязки бот подсказывает, что делать');
+  assert.equal(p.alerts.config.target, null);
+  assert.equal(p.store.sent.length, 1);
+  assert.match(p.store.sent[0].text, /пока не привязан/);
+  assert.match(p.store.sent[0].text, /\/start/);
+  assert.equal(p.bot.status().stats.foreign, 2, 'болтовня и группа — не наши');
+});
+
+await test('состояние опроса переживает перезапуск сервера', async () => {
+  const p = makePoller({ pending: [update(555, '/list', 500)] });
+  await p.bot.pollOnce({ timeout: 0 });
+  p.store.pending.push(update(555, '/list', 501));
+  await p.bot.pollOnce({ timeout: 0 });
+  const saved = p.files[COMMANDS_FILE];
+  assert.equal(saved.offset, 502);
+  assert.equal(saved.initialized, true);
+  assert.equal(saved.stats.list, 1);
+  assert.equal(saved.botId, '123456789');
+
+  // «новый сервер»: тот же файл состояния, событий больше нет
+  const files = JSON.parse(JSON.stringify(p.files));
+  const again = makePoller({ pending: [] });
+  again.files[COMMANDS_FILE] = files[COMMANDS_FILE];
+  const bot = new BotCommands({
+    alerts: again.alerts,
+    getSnapshot: () => SNAP,
+    load: name => (name in again.files ? JSON.parse(JSON.stringify(again.files[name])) : null),
+    save: (name, value) => { again.files[name] = JSON.parse(JSON.stringify(value)); },
+    log: () => {},
+    now: () => NOW,
+    sleep: async () => {},
+    clientFactory: () => again.client,
+  });
+  const r = await bot.pollOnce({ timeout: 0 });
+  assert.equal(r.backlog, undefined, 'после перезапуска закладку не ставим заново');
+  assert.equal(r.handled, 0);
+  assert.equal(again.store.sent.length, 0);
+  assert.equal(bot.status().stats.list, 1);
+});
+
+await test('сменили бота — старые update_id не мешают: закладка ставится заново', async () => {
+  const p = makePoller({ pending: [] });
+  p.files[COMMANDS_FILE] = {
+    botId: '999999999',
+    offset: 700,
+    initialized: true,
+    stats: { list: 5 },
+  };
+  const bot = new BotCommands({
+    alerts: p.alerts,
+    getSnapshot: () => SNAP,
+    load: name => (name in p.files ? JSON.parse(JSON.stringify(p.files[name])) : null),
+    save: (name, value) => { p.files[name] = JSON.parse(JSON.stringify(value)); },
+    log: () => {},
+    now: () => NOW,
+    sleep: async () => {},
+    clientFactory: () => p.client,
+  });
+  p.store.pending.push(update(555, '/list', 800));
+  const r = await bot.pollOnce({ timeout: 0 });
+  assert.equal(r.backlog, true);
+  assert.equal(p.store.sent.length, 0, 'у нового бота старые команды не переигрываем');
+  assert.equal(p.files[COMMANDS_FILE].botId, '123456789');
+  assert.equal(p.files[COMMANDS_FILE].stats.list, 0);
+  assert.equal(p.files[COMMANDS_FILE].offset, 801);
+});
+
+await test('«Найти мой чат» видит чат, который уже забрал опрос команд', async () => {
+  const p = makePoller({ pending: [update(555, '/start', 900)] });
+  await p.bot.pollOnce({ timeout: 0 });
+  const seen = p.bot.candidates();
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].id, 555);
+  assert.equal(seen[0].kind, 'user');
+  // после перезапуска — из сохранённого состояния
+  const files = JSON.parse(JSON.stringify(p.files));
+  assert.ok(Array.isArray(files[COMMANDS_FILE].chats));
+  assert.equal(files[COMMANDS_FILE].chats[0].id, 555);
+});
+
+await test('добавление бота в группу запоминается — «Найти мой чат» увидит группу', async () => {
+  const p = makePoller({ pending: [] });
+  await p.bot.pollOnce({ timeout: 0 });
+  p.store.pending.push({
+    update_id: 920,
+    my_chat_member: {
+      chat: { id: -100777, type: 'group', title: 'Отдел закупок' },
+      date: Math.floor(NOW / 1000),
+    },
+  });
+  const r = await p.bot.pollOnce({ timeout: 0 });
+  assert.equal(r.handled, 0, 'на служебное событие отвечать не нужно');
+  assert.equal(p.store.sent.length, 0);
+  assert.ok(p.bot.candidates().some(c => c.id === -100777), 'группа должна попасть в кандидатов');
+});
+
+await test('кандидаты чатов объединяются без дублей', () => {
+  const merged = mergeCandidates(
+    [{ kind: 'user', id: 555, title: 'Иван', at: 100 }, { kind: 'chat', id: -100, title: 'Отдел', at: 90 }],
+    [{ kind: 'user', id: 555, title: 'Пётр', at: 120 }, { kind: 'user', id: 777, title: 'Анна', at: 50 }],
+  );
+  assert.deepEqual(merged.map(c => c.id), [555, -100, 777]);
+  assert.equal(merged[0].title, 'Пётр', 'более свежие данные важнее');
+});
+
+await test('меню команд ставится один раз — Telegram покажет подсказку в чате', async () => {
+  const p = makePoller({ pending: [] });
+  await p.bot.pollOnce({ timeout: 0 });
+  await p.bot.pollOnce({ timeout: 0 });
+  assert.equal(p.store.menus.length, 1, 'меню не должно переставляться каждый цикл');
+  assert.deepEqual(p.store.menus[0].map(c => c.command), ['list', 'today', 'week', 'status', 'refresh', 'key', 'topics', 'on', 'off', 'help']);
+});
+
+await test('409 «опрос занят другой копией» объясняется по-человечески', () => {
+  const p = makePoller({});
+  const text = p.bot._describeProblem({ status: 409, message: 'Conflict: can\'t use getUpdates method while webhook is active' });
+  assert.match(text, /вторую копию|вторая копия/);
+  assert.match(text, /deletewebhook/);
+  assert.equal(p.bot._describeProblem(new Error('просто ошибка')), 'просто ошибка');
+});
+
+await test('опрос останавливается по stop() и не крутится вхолостую', async () => {
+  const p = makePoller({ pending: [] });
+  p.bot.start();
+  p.bot.stop();
+  await p.bot._loop;
+  assert.equal(p.bot.running, false);
+});
+
+// ── команды управления: /status, /refresh, /key, /on, /off ────────────────────
+async function readyPoller(args) {
+  const p = makePoller(args);
+  await p.bot.pollOnce({ timeout: 0 });
+  return p;
+}
+
+await test('/key, /status, /refresh, /on, /off разбираются вместе с аргументами', () => {
+  assert.equal(parseCommand('/status').name, 'status');
+  assert.equal(parseCommand('/refresh').name, 'refresh');
+  assert.equal(parseCommand('/on').name, 'on');
+  assert.equal(parseCommand('/off').name, 'off');
+  assert.equal(parseCommand('/key').name, 'key');
+  assert.equal(parseCommand('/topics').name, 'topics');
+  assert.equal(parseCommand('темы').name, 'topics');
+  assert.equal(parseCommand('все темы').name, 'topics');
+  const key = parseCommand('/key ремонт тротуаров');
+  assert.equal(key.name, 'key');
+  assert.equal(key.args, 'ремонт тротуаров');
+  assert.equal(parseCommand('/key@kostroma_bot ремонт дорог', { botUsername: 'kostroma_bot' }).args, 'ремонт дорог');
+  // без слэша: «запрос …» — тоже команда, остаток уходит в аргументы
+  const ru = parseCommand('запрос ремонт мостов');
+  assert.equal(ru.name, 'key');
+  assert.equal(ru.args, 'ремонт мостов');
+  assert.equal(parseCommand('статус').name, 'status');
+  assert.equal(parseCommand('обновить').name, 'refresh');
+  assert.equal(parseCommand('включить').name, 'on');
+  assert.equal(parseCommand('выключить').name, 'off');
+  // болтовня, где «запрос» не первым словом, командой не считается
+  assert.equal(parseCommand('сделай запрос в ЕИС'), null);
+  assert.equal(cleanKeyword('  ремонт   дорог\u0000 '), 'ремонт дорог');
+});
+
+await test('/status рассказывает про запрос, сканирование и уведомления', async () => {
+  const p = await readyPoller({});
+  p.store.pending.push(update(555, '/status', 610));
+  const r = await p.bot.pollOnce({ timeout: 0 });
+  assert.equal(r.handled, 1);
+  const text = p.store.sent[0].text;
+  assert.match(text, /Состояние/);
+  assert.match(text, /Запрос: «ремонт автомобильных дорог»/);
+  assert.match(text, /В списке: 4 закупки/);
+  assert.match(text, /просмотрено в ЕИС 120/);
+  assert.match(text, /Последнее сканирование: 13\.12\.2026 09:59, заняло 41 с/);
+  assert.match(text, /Следующее сканирование: через 12 мин\./);
+  assert.match(text, /Уведомления о новых: включены/);
+  // без сведений о хосте строка «Сервер:» не появляется (тесты и заглушки)
+  assert.doesNotMatch(text, /Сервер:/);
+  assert.equal(p.bot.status().stats.status, 1);
+});
+
+await test('/status показывает, где работает сервер: хост, пояс и сколько уже работает', async () => {
+  const startedAt = NOW - (2 * 60 + 15) * 60_000;
+  const p = await readyPoller({
+    runtime: {
+      refreshing: false,
+      error: null,
+      keyword: SNAP.keyword,
+      host: 'kostroma-host',
+      tz: 'Europe/Moscow',
+      startedAt,
+    },
+  });
+  p.store.pending.push(update(555, '/status', 612));
+  await p.bot.pollOnce({ timeout: 0 });
+  const text = p.store.sent[0].text;
+  // На хостинге эта строка и отличает «сервер уже в датацентре» от домашней копии,
+  // которую забыли закрыть: другой хост и счётчик работы с нуля.
+  assert.match(text, /Сервер: kostroma-host · Europe\/Moscow · работает 2 ч 15 мин\./);
+});
+
+await test('formatUptime: минуты, часы, дни', () => {
+  assert.equal(formatUptime(NOW - 30_000, NOW), 'меньше минуты');
+  assert.equal(formatUptime(NOW - 12 * 60_000, NOW), '12 мин.');
+  assert.equal(formatUptime(NOW - (2 * 60 + 15) * 60_000, NOW), '2 ч 15 мин.');
+  assert.equal(formatUptime(NOW - 3 * 60 * 60_000, NOW), '3 ч');
+  assert.equal(formatUptime(NOW - 26 * 60 * 60_000, NOW), '1 дн. 2 ч');
+  assert.equal(formatUptime(undefined, NOW), '');
+});
+
+await test('/status не врёт, когда сканирование идёт прямо сейчас', async () => {
+  const p = await readyPoller({ runtime: { refreshing: true, error: null, keyword: SNAP.keyword } });
+  p.store.pending.push(update(555, '/status', 611));
+  await p.bot.pollOnce({ timeout: 0 });
+  assert.match(p.store.sent[0].text, /идёт сканирование ЕИС/);
+  assert.doesNotMatch(p.store.sent[0].text, /Следующее сканирование/);
+});
+
+await test('/refresh сканирует и присылает свежий список', async () => {
+  const p = await readyPoller({});
+  p.store.pending.push(update(555, '/refresh', 620));
+  const r = await p.bot.pollOnce({ timeout: 0 });
+  assert.equal(r.handled, 1);
+  assert.equal(p.calls.refresh, 1);
+  assert.equal(p.store.sent.length, 2, 'сначала «сканирую», потом список');
+  assert.match(p.store.sent[0].text, /Сканирую ЕИС/);
+  assert.match(p.store.sent[1].text, /Закупки сейчас/);
+  assert.equal(p.bot.status().stats.refresh, 1);
+});
+
+await test('пока идёт сканирование, /refresh отвечает «уже идёт» и второго не запускает', async () => {
+  const p = await readyPoller({ runtime: { refreshing: true, error: null, keyword: SNAP.keyword } });
+  p.store.pending.push(update(555, '/refresh', 630));
+  await p.bot.pollOnce({ timeout: 0 });
+  assert.equal(p.calls.refresh, 0, 'второе сканирование запускать нельзя');
+  assert.equal(p.store.sent.length, 1);
+  assert.match(p.store.sent[0].text, /уже идёт/);
+});
+
+await test('ошибка сканирования приходит в чат понятным текстом', async () => {
+  const p = await readyPoller({ refresh: async () => ({ ok: false, error: 'ЕИС временно блокирует запросы' }) });
+  p.store.pending.push(update(555, '/refresh', 640));
+  await p.bot.pollOnce({ timeout: 0 });
+  assert.match(p.store.sent[1].text, /Сканирование не удалось/);
+  assert.match(p.store.sent[1].text, /блокирует/);
+});
+
+await test('/key без аргумента показывает текущий запрос и пример', async () => {
+  const p = await readyPoller({});
+  p.store.pending.push(update(555, '/key', 650));
+  await p.bot.pollOnce({ timeout: 0 });
+  assert.match(p.store.sent[0].text, /Поисковый запрос/);
+  assert.match(p.store.sent[0].text, /ремонт автомобильных дорог/);
+  assert.match(p.store.sent[0].text, /\/key ремонт тротуаров/);
+  assert.match(p.store.sent[0].text, /\/topics/);
+  assert.equal(p.calls.keywords.length, 0);
+  assert.equal(p.calls.refresh, 0);
+});
+
+await test('/topics возвращает три темы, сразу сканирует и присылает список', async () => {
+  const customSearch = {
+    mode: 'custom', label: 'щебень', customQuery: 'щебень', detectedTopic: null,
+    topics: ['custom'], searchKey: 'custom:щебень', queries: [{ topic: 'custom', query: 'щебень' }],
+  };
+  const p = await readyPoller({ runtime: { refreshing: false, error: null, keyword: 'щебень', search: customSearch } });
+  p.store.pending.push(update(555, '/topics', 700));
+  await p.bot.pollOnce({ timeout: 0 });
+  assert.equal(p.calls.topics, 1);
+  assert.equal(p.calls.refresh, 1);
+  assert.match(p.store.sent[0].text, /Поиск по трём темам включён/);
+  assert.match(p.store.sent[0].text, /Дороги, Благоустройство, Зимнее содержание/);
+  assert.match(p.store.sent[1].text, /Закупки сейчас/);
+  assert.equal(p.bot.status().stats.topics, 1);
+});
+
+await test('/status при трёх темах показывает темы, области и разбивку по областям', async () => {
+  const snap = {
+    ...SNAP,
+    keyword: TOPICS_SEARCH.label,
+    search: TOPICS_SEARCH,
+    counts: { regions: { kostroma: 1, yaroslavl: 2, ivanovo: 1 }, topics: { roads: 4, improvement: 0, winter: 0, custom: 0 } },
+  };
+  const p = await readyPoller({
+    snapshot: snap,
+    runtime: { refreshing: false, error: null, keyword: snap.keyword, search: TOPICS_SEARCH },
+  });
+  p.store.pending.push(update(555, '/status', 710));
+  await p.bot.pollOnce({ timeout: 0 });
+  const text = p.store.sent[0].text;
+  assert.match(text, /Темы: Дороги, Благоустройство, Зимнее содержание/);
+  assert.match(text, /Области: Костромская, Ярославская, Ивановская/);
+  assert.match(text, /По областям: Кострома 1 · Ярославль 2 · Иваново 1/);
+});
+
+await test('/key меняет запрос, сразу сканирует и присылает список', async () => {
+  const p = await readyPoller({});
+  p.store.pending.push(update(555, '/key   ремонт   тротуаров ', 660));
+  await p.bot.pollOnce({ timeout: 0 });
+  assert.deepEqual(p.calls.keywords, ['ремонт тротуаров']);
+  assert.equal(p.calls.refresh, 1);
+  assert.match(p.store.sent[0].text, /Запрос изменён/);
+  assert.match(p.store.sent[0].text, /ремонт тротуаров/);
+  assert.match(p.store.sent[1].text, /Закупки сейчас/);
+  assert.equal(p.bot.status().stats.key, 1);
+});
+
+await test('слишком короткий запрос не запускает поиск', async () => {
+  const p = await readyPoller({});
+  p.store.pending.push(update(555, '/key а', 670));
+  await p.bot.pollOnce({ timeout: 0 });
+  assert.equal(p.calls.keywords.length, 0, 'запрос не должен сохраняться');
+  assert.equal(p.calls.refresh, 0);
+  assert.match(p.store.sent[0].text, /Слишком короткий/);
+});
+
+await test('/on и /off переключают уведомления', async () => {
+  const p = await readyPoller({});
+  p.store.pending.push(update(555, '/off', 680));
+  await p.bot.pollOnce({ timeout: 0 });
+  assert.deepEqual(p.calls.enabled, [false]);
+  assert.match(p.store.sent[0].text, /Уведомления выключены/);
+  p.store.pending.push(update(555, '/on', 681));
+  await p.bot.pollOnce({ timeout: 0 });
+  assert.deepEqual(p.calls.enabled, [false, true]);
+  assert.match(p.store.sent[1].text, /Уведомления включены/);
+  assert.equal(p.bot.status().stats.on, 1);
+  assert.equal(p.bot.status().stats.off, 1);
+});
+
+await test('не удалось переключить уведомления — бот говорит почему', async () => {
+  const p = await readyPoller({ setEnabled: async () => { throw new Error('Чат не выбран'); } });
+  p.store.pending.push(update(555, '/on', 690));
+  await p.bot.pollOnce({ timeout: 0 });
+  assert.match(p.store.sent[0].text, /Не получилось/);
+  assert.match(p.store.sent[0].text, /Чат не выбран/);
+});
+
+// ── итог ──────────────────────────────────────────────────────────────────────
+if (failed) {
+  console.log(`\nПРОВАЛЕНО: ${failed} из ${passed + failed}`);
+  process.exit(1);
+}
+console.log(`\nOK: ${passed} проверок команд в Telegram`);
+

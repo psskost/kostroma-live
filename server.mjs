@@ -5,10 +5,11 @@ import os from 'node:os';
 import { readFileSync, writeFileSync, unlinkSync, mkdirSync, existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { runRefresh, createSession, loadSeedOrgs, DEFAULT_KEYWORD } from './lib/refresh.mjs';
+import { runRefresh, createSession, loadSeedOrgs } from './lib/refresh.mjs';
 import { loadSnapshot, loadOrgCache, loadJson, saveJson, DATA_DIR } from './lib/store.mjs';
 import { Alerts, mergeCandidates } from './lib/alerts.mjs';
 import { BotCommands, cleanKeyword } from './lib/commands.mjs';
+import { resolveSearch } from './lib/topics.mjs';
 import { applyEnvToken, applyBindingSeed, bindHost } from './lib/bootstrap.mjs';
 
 process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0'; // сертификат ЕИС (Минцифры) не входит в доверенные Node
@@ -54,24 +55,40 @@ const seed = loadSeedOrgs();
 let orgCache = { ...seed, ...loadOrgCache() };
 let session = createSession();
 
-// Поисковый запрос можно сменить из бота (/key). Тогда он важнее того, что
-// осталось в снимке: иначе следующий плановый цикл вернул бы старый запрос.
+// Что ищем: по умолчанию три темы (дороги, благоустройство, зимнее содержание)
+// в трёх областях. Команда /key включает поиск только по своему запросу,
+// /topics возвращает три темы. Выбор хранится в settings.json.
+//
+// Старый settings.json (до расширения) содержал только keyword. При первом
+// запуске новой версии переводим его на три темы: иначе бот продолжал бы
+// искать по одному прежнему запросу и новые темы не появились бы.
 let settings = loadJson('settings.json', {}) || {};
+let settingsMigrated = false;
+if (settings.mode !== 'topics' && settings.mode !== 'custom') {
+  const legacy = cleanKeyword(settings.keyword);
+  settings = { mode: 'topics', keyword: '', legacyKeyword: legacy || '' };
+  saveJson('settings.json', settings);
+  settingsMigrated = true;
+}
 
-function currentKeyword() {
-  const saved = cleanKeyword(settings.keyword);
-  if (saved) return saved;
-  const fromSnapshot = snapshot && snapshot.keyword ? cleanKeyword(snapshot.keyword) : '';
-  return fromSnapshot || DEFAULT_KEYWORD;
+function currentSearch() {
+  return resolveSearch(settings);
 }
 
 // Меняет запрос и сохраняет его на диск: после перезапуска сервера он останется.
 function applyKeyword(raw) {
   const kw = cleanKeyword(raw);
   if (kw.length < 2) throw new Error('Слишком короткий запрос — нужно хотя бы два символа.');
-  settings.keyword = kw;
+  settings = { mode: 'custom', keyword: kw };
   saveJson('settings.json', settings);
-  return { ok: true, keyword: kw };
+  return { ok: true, keyword: kw, search: currentSearch() };
+}
+
+// Вернуть встроенные темы (после /key или со страницы).
+function applyTopics() {
+  settings = { mode: 'topics', keyword: '' };
+  saveJson('settings.json', settings);
+  return { ok: true, search: currentSearch() };
 }
 
 const state = {
@@ -125,7 +142,8 @@ const commands = new BotCommands({
     lastStartedAt: state.lastStartedAt,
     lastFinishedAt: state.lastFinishedAt,
     nextRefreshAt: state.nextRefreshAt,
-    keyword: currentKeyword(),
+    search: currentSearch(),
+    keyword: currentSearch().label,
     // Где и как работает приложение. Нужно, чтобы /status показал, ответил уже
     // сервер на хостинге (другой хост, счётчик «работает» с нуля) или ещё
     // домашний компьютер, на котором забыли закрыть start.bat.
@@ -136,6 +154,7 @@ const commands = new BotCommands({
   // Команды, которые меняют приложение: /refresh, /key, /on, /off.
   refresh: () => trigger('команда /refresh'),
   setKeyword: kw => applyKeyword(kw),
+  setTopics: () => applyTopics(),
   setEnabled: enabled => alerts.setEnabled(enabled),
   load: name => loadJson(name, null),
   save: (name, value) => saveJson(name, value),
@@ -157,29 +176,24 @@ function broadcast(type, data) {
 }
 
 function view() {
-  return { ok: true, snapshot, state, keyword: currentKeyword(), alerts: alerts.status(), commands: commands.status() };
+  const search = currentSearch();
+  return { ok: true, snapshot, state, keyword: search.label, search, alerts: alerts.status(), commands: commands.status() };
 }
 
-async function trigger(reason, keyword) {
+async function trigger(reason) {
   if (state.refreshing) return { ok: false, error: 'Обновление уже идёт' };
-  // Явный запрос со страницы важнее сохранённого: его же запомним, чтобы
-  // следующий плановый цикл не вернул прежний запрос.
-  const explicit = cleanKeyword(keyword);
-  const kw = explicit || currentKeyword();
-  if (explicit && settings.keyword !== kw) {
-    settings.keyword = kw;
-    saveJson('settings.json', settings);
-  }
+  const plan = currentSearch();
   state.refreshing = true;
   state.error = null;
   state.lastStartedAt = Date.now();
   state.progress = null;
   state.nextRefreshAt = null;
-  broadcast('refresh-start', { keyword: kw, reason });
-  log('старт обновления:', reason, '| ключ:', kw);
+  broadcast('refresh-start', { keyword: plan.label, search: plan, reason });
+  log('старт обновления:', reason, '| поиск:',
+    plan.mode === 'topics' ? 'темы — ' + plan.label : '«' + plan.customQuery + '»');
   try {
     const snap = await runRefresh({
-      keyword: kw,
+      search: plan,
       session,
       orgCache,
       log,
@@ -192,6 +206,11 @@ async function trigger(reason, keyword) {
     blockStreak = 0;
     state.lastFinishedAt = Date.now();
     state.nextRefreshAt = Date.now() + REFRESH_EVERY_MS;
+    // Сначала снимаем признак сканирования, потом шлём снимок: иначе страница
+    // получит snapshot с refreshing=true и до следующего запроса данных будет
+    // показывать «сканирую ЕИС…» и полосу прогресса, хотя всё уже готово.
+    state.refreshing = false;
+    state.progress = null;
     broadcast('snapshot', { snapshot, state, alerts: alerts.status() });
     log(`снимок обновлён: ${snapshot.matched} из ${snapshot.scanned} (${Math.round(snapshot.durationMs / 1000)} с)`);
     // Новые закупки — в Telegram. Не ждём отправку: страница не должна зависать из-за мессенджера.
@@ -213,6 +232,8 @@ async function trigger(reason, keyword) {
       log('ОШИБКА обновления:', state.error);
     }
     state.nextRefreshAt = Date.now() + retryMs;
+    state.refreshing = false;
+    state.progress = null;
     broadcast('refresh-error', { message: state.error, nextRefreshAt: state.nextRefreshAt, blocked });
     // сессия могла «протухнуть» — начнём следующую с чистого листа
     session = createSession();
@@ -324,16 +345,25 @@ async function handler(req, res) {
     if (!localRequest(req)) {
       return send(res, 403, JSON.stringify({ ok: false, error: 'запрос с чужого сайта отклонён' }), { 'Content-Type': 'application/json; charset=utf-8' });
     }
-    let keyword = '';
+    let body = {};
     try {
-      const body = await readBody(req);
-      if (body) keyword = cleanKeyword(JSON.parse(body).keyword || '');
-    } catch { /* без тела — обновляем с прежним ключом */ }
+      const raw = await readBody(req);
+      if (raw) body = JSON.parse(raw);
+    } catch { /* без тела — обновляем с текущим поиском */ }
     if (state.refreshing) {
       return send(res, 409, JSON.stringify({ ok: false, error: 'Обновление уже идёт' }), { 'Content-Type': 'application/json; charset=utf-8' });
     }
-    const r = await trigger('вручную', keyword || null);
-    return send(res, r.ok ? 200 : 409, JSON.stringify(r), { 'Content-Type': 'application/json; charset=utf-8' });
+    try {
+      if (body.mode === 'topics') applyTopics();
+      else {
+        const kw = cleanKeyword(body.keyword || '');
+        if (kw) applyKeyword(kw);
+      }
+    } catch (e) {
+      return send(res, 400, JSON.stringify({ ok: false, error: String((e && e.message) || e) }), { 'Content-Type': 'application/json; charset=utf-8' });
+    }
+    const r = await trigger('вручную');
+    return send(res, r.ok ? 200 : 409, JSON.stringify({ ...r, search: currentSearch() }), { 'Content-Type': 'application/json; charset=utf-8' });
   }
 
   if (req.method === 'GET' && pathname === '/api/events') {
@@ -479,13 +509,15 @@ function start(port, attempt = 0) {
     activePort = port;
     const url = `http://127.0.0.1:${port}`;
     console.log('');
-    console.log('  Закупки Костромы — онлайн');
+    console.log('  Закупки трёх областей — онлайн');
+    console.log('  Кострома · Ярославль · Иваново · темы: дороги, благоустройство, зимнее содержание');
     console.log('  ' + url);
     if (BIND_HOST !== '127.0.0.1') {
       console.log(`  слушает ${BIND_HOST}:${port} — так страницу видит прокси площадки`);
       console.log('  настройки (токен, привязка чата) по-прежнему меняются только командами бота');
     }
     console.log(`  обновление данных ЕИС: каждые ${Math.round(REFRESH_EVERY_MS / 60000)} мин. Ctrl+C — остановить`);
+    if (settingsMigrated) console.log('  прежний поисковый запрос заменён тремя темами (вернуть свой запрос — /key, темы — /topics)');
     const ast = alerts.status();
     console.log(ast.configured
       ? `  уведомления в Telegram: ${ast.enabled ? 'включены' : 'выключены'}` + (ast.target && ast.target.title ? `, чат «${ast.target.title}»` : '')
@@ -497,7 +529,7 @@ function start(port, attempt = 0) {
       const t = seedBinding.target || {};
       console.log(`  привязка чата восстановлена из binding.json: «${t.title || t.id}»`);
     }
-    if (ast.configured && ast.target) console.log('  команды бота: /list, /today, /week, /status, /refresh, /key, /on, /off, /help');
+    if (ast.configured && ast.target) console.log('  команды бота: /list, /today, /week, /status, /refresh, /key, /topics, /on, /off, /help');
     if (PROXY) console.log(`  запросы к ЕИС идут через прокси: ${PROXY}`);
     console.log(`  node ${process.version} · ${process.platform}/${process.arch} · часовой пояс ${TZ_NAME}`);
     const dataOk = canWriteData();
