@@ -159,8 +159,8 @@ await test('приветствие и тест объясняют, что про
 await test('список закупок: заголовок, деньги, срок и ссылка', () => {
   const now = new Date(2026, 11, 13, 10, 0, 0).getTime();
   const msgs = buildListMessages([
-    { num: 'A1', object: 'Ремонт дороги', deadline: '20.12.2026', link: 'https://x/1', price: 1_234_567 },
-    { num: 'A2', object: 'Ремонт моста', deadline: '21.12.2026', link: 'https://x/2', price: 2000 },
+    { num: 'A1', object: 'Ремонт дороги', deadline: '20.12.2026', link: 'https://x/1', price: 1_234_567, region: 'kostroma', regionTitle: 'Костромская область' },
+    { num: 'A2', object: 'Ремонт моста', deadline: '21.12.2026', link: 'https://x/2', price: 2000, region: 'yaroslavl', regionTitle: 'Ярославская область' },
   ], { keyword: 'ремонт автомобильных дорог', now });
   assert.equal(msgs.length, 1);
   const text = msgs[0].text;
@@ -172,7 +172,15 @@ await test('список закупок: заголовок, деньги, ср�
   assert.match(text, /подача до 20\.12\.2026 \(осталось 7 дн\.\)/);
   assert.match(text, /href="https:\/\/x\/1"/);
   assert.ok(text.length <= 4096);
-  assert.equal(msgs[0].replyMarkup, undefined, 'в перечне кнопки-ссылки не нужны');
+  const kb = msgs[0].replyMarkup && msgs[0].replyMarkup.inline_keyboard;
+  assert.ok(kb, 'под списком должны быть кнопки выбора области');
+  assert.deepEqual(kb.flat().map(b => b.callback_data), [
+    'reg:list:all', 'reg:list:kostroma', 'reg:list:yaroslavl', 'reg:list:ivanovo',
+  ]);
+  assert.equal(kb[0][0].text, '✓ Все (2)');
+  assert.equal(kb[0][1].text, 'Кострома (1)');
+  assert.equal(kb[1][0].text, 'Ярославль (1)');
+  assert.equal(kb[1][1].text, 'Иваново (0)');
 });
 
 await test('пустой список — одно сообщение с объяснением', () => {

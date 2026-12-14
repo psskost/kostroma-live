@@ -72,6 +72,10 @@ const telegram = https.createServer({ cert: CERT, key: KEY }, (req, res) => {
     if (method === 'setMyCommands') {
       return json(200, { ok: true, result: true });
     }
+    if (method === 'answerCallbackQuery') {
+      if (!params.callback_query_id) return json(400, { ok: false, error_code: 400, description: 'Bad Request: callback_query_id is empty' });
+      return json(200, { ok: true, result: true });
+    }
     if (method === 'sendMessage') {
       if (!params.chat_id) return json(400, { ok: false, error_code: 400, description: 'Bad Request: chat_id is empty' });
       nextMessageId++;
@@ -382,8 +386,8 @@ await test('команда из Telegram: getUpdates с offset, ответ в т
     keyword: 'ремонт автомобильных дорог',
     matched: 2,
     items: [
-      { num: 'K1', object: 'Ремонт дороги', deadline: '20.12.2027', link: 'https://x/1', price: 1000 },
-      { num: 'K2', object: 'Ремонт моста', deadline: '21.12.2027', link: 'https://x/2', price: 2000 },
+      { num: 'K1', object: 'Ремонт дороги', deadline: '20.12.2027', link: 'https://x/1', price: 1000, region: 'kostroma', regionTitle: 'Костромская область' },
+      { num: 'K2', object: 'Ремонт моста', deadline: '21.12.2027', link: 'https://x/2', price: 2000, region: 'yaroslavl', regionTitle: 'Ярославская область' },
     ],
   };
   updatesPayload = [{
@@ -416,7 +420,7 @@ await test('команда из Telegram: getUpdates с offset, ответ в т
   assert.equal(commands.candidates().length, 1, 'чат должен запомниться для «Найти мой чат»');
   const menu = calls.find(c => c.api === 'setMyCommands');
   assert.ok(menu, 'меню команд должно ставиться через Bot API');
-  assert.deepEqual(menu.params.commands.map(c => c.command), ['list', 'today', 'week', 'status', 'refresh', 'key', 'topics', 'on', 'off', 'help']);
+  assert.deepEqual(menu.params.commands.map(c => c.command), ['list', 'today', 'week', 'region', 'status', 'refresh', 'key', 'topics', 'on', 'off', 'help']);
 
   updatesPayload.push({
     update_id: 2,
@@ -428,13 +432,46 @@ await test('команда из Telegram: getUpdates с offset, ответ в т
 
   const poll = calls.slice(before).find(c => c.api === 'getUpdates');
   assert.equal(poll.params.offset, 2, 'getUpdates должен подтверждать прочитанное');
-  assert.deepEqual(poll.params.allowed_updates, ['message', 'my_chat_member', 'channel_post']);
+  assert.deepEqual(poll.params.allowed_updates, ['message', 'callback_query', 'my_chat_member', 'channel_post']);
   const answer = calls[calls.length - 1];
   assert.equal(answer.api, 'sendMessage');
   assert.equal(answer.params.chat_id, 555);
   assert.match(answer.params.text, /Закупки сейчас/);
   assert.match(answer.params.text, /Ремонт дороги/);
   assert.equal(files['commands-state.json'].offset, 3);
+
+  // Нажатие кнопки области: обычный callback_query, ответ на него и список
+  // только выбранной области — всё через настоящий HTTPS-клиент.
+  updatesPayload.push({
+    update_id: 3,
+    callback_query: {
+      id: 'cb-live-1',
+      from: { id: 555, is_bot: false, first_name: 'Иван' },
+      message: {
+        message_id: 100,
+        date: Math.floor(Date.now() / 1000),
+        chat: { id: 555, type: 'private', first_name: 'Иван' },
+        text: 'Закупки сейчас · 3 области',
+      },
+      data: 'reg:list:kostroma',
+    },
+  });
+  const beforeCb = calls.length;
+  const cb = await commands.pollOnce({ timeout: 0 });
+  assert.equal(cb.handled, 1);
+  const cbCalls = calls.slice(beforeCb);
+  const answerCb = cbCalls.find(c => c.api === 'answerCallbackQuery');
+  assert.ok(answerCb, 'Telegram должен получить ответ на нажатие кнопки');
+  assert.equal(answerCb.params.callback_query_id, 'cb-live-1');
+  assert.match(answerCb.params.text, /Костромская область/);
+  const filtered = cbCalls.find(c => c.api === 'sendMessage');
+  assert.ok(filtered, 'должен прийти список только выбранной области');
+  assert.match(filtered.params.text, /Закупки · Костромская область/);
+  assert.match(filtered.params.text, /Ремонт дороги/);
+  assert.doesNotMatch(filtered.params.text, /Ремонт моста/);
+  const kb = filtered.params.reply_markup.inline_keyboard.flat();
+  assert.equal(kb.find(b => b.callback_data === 'reg:list:kostroma').text, '✓ Кострома (1)');
+  assert.equal(files['commands-state.json'].offset, 4);
   updatesPayload = [];
 });
 

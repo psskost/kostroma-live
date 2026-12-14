@@ -7,9 +7,11 @@ import {
   buildHelpMessage,
   buildListMessages,
   buildNoDataMessage,
+  buildRegionMenuMessage,
   buildUnknownCommandMessage,
   formatUptime,
   pickByDeadline,
+  regionFilterFromText,
 } from '../lib/notify.mjs';
 import { mergeCandidates } from '../lib/alerts.mjs';
 
@@ -39,10 +41,10 @@ const SNAP = {
   durationMs: 41_000,
   updatedAtLocal: '13.12.2026 09:59',
   items: [
-    { num: 'A1', object: 'Ремонт дороги', deadline: '13.12.2026', link: 'https://x/1', price: 1000 },
-    { num: 'A2', object: 'Ремонт моста', deadline: '14.12.2026', link: 'https://x/2', price: 2_000_000 },
-    { num: 'A3', object: 'Ремонт тротуара', deadline: '19.12.2026', link: 'https://x/3', price: 3000 },
-    { num: 'A4', object: 'Ремонт развязки', deadline: '25.12.2026', link: 'https://x/4', price: 4000 },
+    { num: 'A1', object: 'Ремонт дороги', deadline: '13.12.2026', link: 'https://x/1', price: 1000, region: 'kostroma', regionTitle: 'Костромская область' },
+    { num: 'A2', object: 'Ремонт моста', deadline: '14.12.2026', link: 'https://x/2', price: 2_000_000, region: 'yaroslavl', regionTitle: 'Ярославская область' },
+    { num: 'A3', object: 'Ремонт тротуара', deadline: '19.12.2026', link: 'https://x/3', price: 3000, region: 'ivanovo', regionTitle: 'Ивановская область' },
+    { num: 'A4', object: 'Ремонт развязки', deadline: '25.12.2026', link: 'https://x/4', price: 4000, region: 'kostroma', regionTitle: 'Костромская область' },
   ],
 };
 
@@ -62,8 +64,19 @@ function makeClient(store) {
       return store.pending.filter(u => (Number(u.update_id) || 0) >= offset).slice(0, limit);
     },
     async sendMessage(params = {}) {
-      store.sent.push({ chatId: Number(params.chat_id), text: String(params.text || '') });
+      store.sent.push({
+        chatId: Number(params.chat_id),
+        text: String(params.text || ''),
+        replyMarkup: params.reply_markup || null,
+      });
       return { message_id: store.sent.length, chat: { id: Number(params.chat_id) } };
+    },
+    async answerCallbackQuery(params = {}) {
+      store.answers.push({
+        callbackQueryId: String(params.callbackQueryId ?? params.callback_query_id ?? ''),
+        text: String(params.text || ''),
+      });
+      return true;
     },
     async setMyCommands(commands) {
       store.menus.push(JSON.parse(JSON.stringify(commands)));
@@ -84,7 +97,7 @@ function makePoller({
   setEnabled = null,
 } = {}) {
   const files = {};
-  const store = { pending, sent: [], getUpdates: [], menus: [] };
+  const store = { pending, sent: [], getUpdates: [], menus: [], answers: [] };
   const calls = { refresh: 0, keywords: [], topics: 0, enabled: [] };
   const runtimeState = runtime || {
     refreshing: false,
@@ -113,7 +126,11 @@ function makePoller({
       };
     },
     async sendTo(chatId, msg) {
-      store.sent.push({ chatId: Number(chatId), text: String((msg && msg.text) || '') });
+      store.sent.push({
+        chatId: Number(chatId),
+        text: String((msg && msg.text) || ''),
+        replyMarkup: (msg && msg.replyMarkup) || null,
+      });
       return { message_id: store.sent.length };
     },
     async bind({ kind, id, title, username } = {}) {
@@ -177,6 +194,25 @@ function update(chatId, text, updateId = null, extra = {}) {
   };
 }
 
+function callbackUpdate(chatId, data, { updateId = null, callbackId = 'cb', messageId = 9000 } = {}) {
+  seq += 1;
+  const id = updateId == null ? 1000 + seq : updateId;
+  return {
+    update_id: id,
+    callback_query: {
+      id: callbackId,
+      from: { id: chatId, is_bot: false, first_name: 'Павел' },
+      message: {
+        message_id: messageId,
+        date: Math.floor(NOW / 1000),
+        chat: { id: chatId, type: chatId > 0 ? 'private' : 'group', first_name: 'Павел', title: 'Павел' },
+        text: 'Закупки сейчас · 3 области',
+      },
+      data,
+    },
+  };
+}
+
 // ── разбор команд ─────────────────────────────────────────────────────────────
 await test('/list и /today распознаются', () => {
   assert.equal(parseCommand('/list').name, 'list');
@@ -206,6 +242,22 @@ await test('болтовня не считается командой, а нез
   assert.equal(parseCommand(''), null);
   assert.equal(parseCommand(null), null);
   assert.equal(parseCommand('/foo').name, 'unknown');
+});
+
+await test('/region понимает область и по-русски, и коротко', () => {
+  assert.equal(parseCommand('/region').name, 'region');
+  assert.equal(parseCommand('/region Кострома').args, 'кострома');
+  assert.equal(parseCommand('регион').name, 'region');
+  assert.equal(parseCommand('область').name, 'region');
+  assert.equal(parseCommand('по областям').name, 'region');
+  assert.equal(regionFilterFromText('Кострома'), 'kostroma');
+  assert.equal(regionFilterFromText('Костромская область'), 'kostroma');
+  assert.equal(regionFilterFromText('Костромскую область'), 'kostroma');
+  assert.equal(regionFilterFromText('Ярославль'), 'yaroslavl');
+  assert.equal(regionFilterFromText('Ивановская обл.'), 'ivanovo');
+  assert.equal(regionFilterFromText('все'), '');
+  assert.equal(regionFilterFromText(''), '');
+  assert.equal(regionFilterFromText('Москва'), null);
 });
 
 // ── тексты сроков ─────────────────────────────────────────────────────────────
@@ -261,6 +313,7 @@ await test('справка перечисляет команды, пустые �
   assert.match(help, /\/list/);
   assert.match(help, /\/today/);
   assert.match(help, /\/week/);
+  assert.match(help, /\/region/);
   assert.match(help, /\/help/);
   assert.match(help, /ремонт дорог/);
   assert.match(buildHelpMessage({}).text, /Данных пока нет/);
@@ -306,6 +359,120 @@ await test('повторный опрос не отвечает на ту же �
   assert.equal(first, 1);
   assert.match(p.store.sent[0].text, /Ремонт моста/);
   assert.doesNotMatch(p.store.sent[0].text, /развязки/);
+});
+
+// ── фильтр по областям: список, сроки, кнопки ─────────────────────────────────
+await test('список и сроки фильтруются по области, а кнопки показывают выбранную', () => {
+  const list = buildListMessages(SNAP.items, { keyword: SNAP.keyword, now: NOW, region: 'kostroma' });
+  assert.equal(list.length, 1);
+  assert.match(list[0].text, /Закупки · Костромская область/);
+  assert.match(list[0].text, /Область: Костромская область/);
+  assert.match(list[0].text, /В Костромской области: 2 закупки/);
+  assert.match(list[0].text, /Ремонт дороги/);
+  assert.match(list[0].text, /Ремонт развязки/);
+  assert.doesNotMatch(list[0].text, /Ремонт моста/);
+  let buttons = list[0].replyMarkup.inline_keyboard.flat();
+  assert.equal(buttons.find(b => b.callback_data === 'reg:list:all').text, 'Все (4)');
+  assert.equal(buttons.find(b => b.callback_data === 'reg:list:kostroma').text, '✓ Кострома (2)');
+  assert.equal(buttons.find(b => b.callback_data === 'reg:list:yaroslavl').text, 'Ярославль (1)');
+  assert.equal(buttons.find(b => b.callback_data === 'reg:list:ivanovo').text, 'Иваново (1)');
+
+  const today = buildDeadlineMessages(SNAP.items, { now: NOW, days: 1, kind: 'today', region: 'yaroslavl' });
+  assert.match(today[0].text, /Сроки · сегодня и завтра · Ярославская область/);
+  assert.match(today[0].text, /Ремонт моста/);
+  assert.doesNotMatch(today[0].text, /Ремонт дороги/);
+  buttons = today[0].replyMarkup.inline_keyboard.flat();
+  assert.equal(buttons.find(b => b.callback_data === 'reg:today:all').text, 'Все (2)');
+  assert.equal(buttons.find(b => b.callback_data === 'reg:today:yaroslavl').text, '✓ Ярославль (1)');
+
+  const menu = buildRegionMenuMessage({ items: SNAP.items, keyword: SNAP.keyword });
+  assert.match(menu.text, /Закупки по областям/);
+  assert.match(menu.text, /Сейчас в списке 4 закупки/);
+  assert.deepEqual(menu.replyMarkup.inline_keyboard.flat().map(b => b.callback_data), [
+    'reg:list:all', 'reg:list:kostroma', 'reg:list:yaroslavl', 'reg:list:ivanovo',
+  ]);
+});
+
+await test('кнопка области присылает только выбранную область и отвечает на нажатие', async () => {
+  const p = await readyPoller({});
+  p.store.pending.push(callbackUpdate(555, 'reg:list:kostroma', { updateId: 950, callbackId: 'cb1' }));
+  const r = await p.bot.pollOnce({ timeout: 0 });
+  assert.equal(r.handled, 1);
+  assert.equal(p.store.answers.length, 1);
+  assert.equal(p.store.answers[0].callbackQueryId, 'cb1');
+  assert.match(p.store.answers[0].text, /Костромская область/);
+  assert.equal(p.store.sent.length, 1);
+  assert.equal(p.store.sent[0].chatId, 555);
+  assert.match(p.store.sent[0].text, /Закупки · Костромская область/);
+  assert.match(p.store.sent[0].text, /Ремонт дороги/);
+  assert.match(p.store.sent[0].text, /Ремонт развязки/);
+  assert.doesNotMatch(p.store.sent[0].text, /Ремонт моста/);
+  const buttons = p.store.sent[0].replyMarkup.inline_keyboard.flat();
+  assert.equal(buttons.find(b => b.callback_data === 'reg:list:kostroma').text, '✓ Кострома (2)');
+  assert.equal(p.bot.status().stats.region, 1);
+});
+
+await test('кнопка области под /today сохраняет режим «сегодня и завтра»', async () => {
+  const p = await readyPoller({});
+  p.store.pending.push(callbackUpdate(555, 'reg:today:yaroslavl', { updateId: 951, callbackId: 'cb2' }));
+  await p.bot.pollOnce({ timeout: 0 });
+  assert.match(p.store.answers[0].text, /Ярославская область/);
+  assert.match(p.store.sent[0].text, /Сроки · сегодня и завтра · Ярославская область/);
+  assert.match(p.store.sent[0].text, /Ремонт моста/);
+  assert.doesNotMatch(p.store.sent[0].text, /Ремонт дороги/);
+  const buttons = p.store.sent[0].replyMarkup.inline_keyboard.flat();
+  assert.equal(buttons.find(b => b.callback_data === 'reg:today:all').text, 'Все (2)');
+  assert.equal(buttons.find(b => b.callback_data === 'reg:today:yaroslavl').text, '✓ Ярославль (1)');
+});
+
+await test('нажатие кнопки из чужого чата не показывает закупки', async () => {
+  const p = await readyPoller({});
+  p.store.pending.push(callbackUpdate(999, 'reg:list:kostroma', { updateId: 952, callbackId: 'cb3' }));
+  const r = await p.bot.pollOnce({ timeout: 0 });
+  assert.equal(r.handled, 0);
+  assert.equal(p.store.sent.length, 0);
+  assert.equal(p.store.answers.length, 1);
+  assert.match(p.store.answers[0].text, /личный бот/);
+  assert.equal(p.bot.status().stats.foreign, 1);
+});
+
+await test('неизвестная кнопка не роняет опрос и не шлёт список', async () => {
+  const p = await readyPoller({});
+  p.store.pending.push(callbackUpdate(555, 'reg:list:moscow', { updateId: 953, callbackId: 'cb4' }));
+  const r = await p.bot.pollOnce({ timeout: 0 });
+  assert.equal(r.handled, 0);
+  assert.equal(p.store.sent.length, 0);
+  assert.match(p.store.answers[0].text, /устарела/);
+  assert.equal(p.bot.status().stats.foreign, 0);
+});
+
+await test('/region показывает кнопки, а /region Кострома — только Костромскую', async () => {
+  const p = await readyPoller({});
+  p.store.pending.push(update(555, '/region', 960));
+  await p.bot.pollOnce({ timeout: 0 });
+  assert.equal(p.store.sent.length, 1);
+  assert.match(p.store.sent[0].text, /Закупки по областям/);
+  assert.match(p.store.sent[0].text, /Сейчас в списке 4 закупки/);
+  let buttons = p.store.sent[0].replyMarkup.inline_keyboard.flat();
+  assert.deepEqual(buttons.map(b => b.callback_data), [
+    'reg:list:all', 'reg:list:kostroma', 'reg:list:yaroslavl', 'reg:list:ivanovo',
+  ]);
+  p.store.pending.push(update(555, '/region Кострома', 961));
+  await p.bot.pollOnce({ timeout: 0 });
+  assert.equal(p.store.sent.length, 2);
+  assert.match(p.store.sent[1].text, /Закупки · Костромская область/);
+  assert.match(p.store.sent[1].text, /Ремонт дороги/);
+  assert.doesNotMatch(p.store.sent[1].text, /Ремонт моста/);
+  assert.equal(p.bot.status().stats.region, 2);
+});
+
+await test('/list Кострома — тот же фильтр, что и кнопкой', async () => {
+  const p = await readyPoller({});
+  p.store.pending.push(update(555, '/list Кострома', 970));
+  await p.bot.pollOnce({ timeout: 0 });
+  assert.match(p.store.sent[0].text, /Закупки · Костромская область/);
+  assert.match(p.store.sent[0].text, /Ремонт дороги/);
+  assert.doesNotMatch(p.store.sent[0].text, /Ремонт моста/);
 });
 
 await test('чужим бот не отвечает и закупки не показывает', async () => {
@@ -363,6 +530,7 @@ await test('опрос задаёт offset и не просит лишние с�
   assert.equal(last.offset, 401);
   assert.equal(last.timeout, 5);
   assert.deepEqual(last.allowedUpdates, ALLOWED_UPDATES);
+  assert.ok(last.allowedUpdates.includes('callback_query'), 'нажатия кнопок должны доходить до бота');
   assert.ok(last.timeoutMs > 5000, 'транспортный таймаут должен быть больше long polling');
 });
 
@@ -499,7 +667,7 @@ await test('меню команд ставится один раз — Telegram 
   await p.bot.pollOnce({ timeout: 0 });
   await p.bot.pollOnce({ timeout: 0 });
   assert.equal(p.store.menus.length, 1, 'меню не должно переставляться каждый цикл');
-  assert.deepEqual(p.store.menus[0].map(c => c.command), ['list', 'today', 'week', 'status', 'refresh', 'key', 'topics', 'on', 'off', 'help']);
+  assert.deepEqual(p.store.menus[0].map(c => c.command), ['list', 'today', 'week', 'region', 'status', 'refresh', 'key', 'topics', 'on', 'off', 'help']);
 });
 
 await test('409 «опрос занят другой копией» объясняется по-человечески', () => {
