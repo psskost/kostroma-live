@@ -1,0 +1,15 @@
+{
+  "name": "kostroma-live",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Закупки Костромы: дашборд ЕИС и Telegram-бот",
+  "main": "server.mjs",
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node tests/relevance.test.mjs && node tests/alerts.test.mjs && node tests/commands.test.mjs && node tests/bootstrap.test.mjs && node tests/telegram-integration.test.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

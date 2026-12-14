@@ -1,0 +1,1089 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Закупки Костромы — онлайн</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230d1a2b'/%3E%3Cpath d='M20 46V18h8v11l10-11h9L35 31l13 15h-9l-9-10-2 2v8z' fill='%233ddcbf'/%3E%3C/svg%3E">
+<style>
+  :root{
+    --bg:#070c17;
+    --panel:rgba(255,255,255,.045);
+    --panel-2:rgba(255,255,255,.07);
+    --line:rgba(255,255,255,.09);
+    --line-strong:rgba(255,255,255,.16);
+    --text:#e9eefb;
+    --muted:#93a0bd;
+    --muted-2:#6d7a97;
+    --accent:#3ddcbf;
+    --accent-2:#6f9dff;
+    --danger:#ff6b81;
+    --warn:#ffc25c;
+    --ok:#57d38c;
+    --radius:18px;
+    --shadow:0 18px 50px rgba(0,0,0,.45);
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;min-height:100%}
+  body{
+    font-family:"Segoe UI",-apple-system,"Inter",Roboto,Arial,sans-serif;
+    background:var(--bg);color:var(--text);
+    -webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;
+  }
+  .bg{position:fixed;inset:0;z-index:-1;pointer-events:none;background:
+    radial-gradient(900px 520px at 10% -10%,rgba(61,220,191,.15),transparent 62%),
+    radial-gradient(820px 480px at 94% 0%,rgba(111,157,255,.16),transparent 62%),
+    radial-gradient(760px 520px at 55% 112%,rgba(140,90,255,.12),transparent 62%);}
+  .wrap{max-width:1180px;margin:0 auto;padding:30px 22px 64px}
+
+  /* ── шапка ── */
+  .hero{display:flex;align-items:center;justify-content:space-between;gap:18px;flex-wrap:wrap;margin-bottom:22px}
+  .brand{display:flex;align-items:center;gap:14px;min-width:0}
+  .mark{
+    width:46px;height:46px;border-radius:14px;flex:0 0 auto;
+    background:linear-gradient(140deg,#1b4a5c,#12203c 55%,#1a2a52);
+    border:1px solid rgba(61,220,191,.35);
+    display:grid;place-items:center;font-weight:800;font-size:22px;color:var(--accent);
+    box-shadow:0 8px 26px rgba(61,220,191,.18),inset 0 1px 0 rgba(255,255,255,.08);
+  }
+  h1{margin:0;font-size:27px;line-height:1.15;letter-spacing:-.02em;font-weight:750}
+  .sub{margin:4px 0 0;color:var(--muted);font-size:13px;line-height:1.35}
+  .sub b{color:#c9d5f2;font-weight:600}
+  .live{
+    display:inline-flex;align-items:center;gap:9px;padding:9px 15px;border-radius:999px;
+    background:var(--panel);border:1px solid var(--line);font-size:13px;color:var(--muted);
+    white-space:nowrap;backdrop-filter:blur(8px);
+  }
+  .live .dot{width:8px;height:8px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 0 rgba(87,211,140,.55);animation:pulse 2s infinite}
+  .live.warn .dot{background:var(--warn);animation-duration:1s}
+  .live.err .dot{background:var(--danger);animation:none}
+  @keyframes pulse{0%{box-shadow:0 0 0 0 rgba(87,211,140,.5)}70%{box-shadow:0 0 0 9px rgba(87,211,140,0)}100%{box-shadow:0 0 0 0 rgba(87,211,140,0)}}
+  .live b{color:var(--text);font-weight:650}
+
+  /* ── панели ── */
+  .panel{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);backdrop-filter:blur(10px)}
+
+  .toolbar{display:flex;gap:10px;flex-wrap:wrap;align-items:center;padding:12px;margin-bottom:14px}
+  .search{position:relative;flex:1 1 260px;min-width:220px}
+  .search svg{position:absolute;left:12px;top:50%;transform:translateY(-50%);width:16px;height:16px;color:var(--muted-2);pointer-events:none}
+  .search input{
+    width:100%;padding:11px 14px 11px 38px;border-radius:12px;border:1px solid var(--line);
+    background:rgba(5,10,22,.55);color:var(--text);font-size:14px;outline:none;transition:.15s;
+  }
+  .search input::placeholder{color:var(--muted-2)}
+  .search input:focus{border-color:rgba(61,220,191,.55);box-shadow:0 0 0 3px rgba(61,220,191,.12)}
+  select,.btn,input.kw{
+    border-radius:12px;border:1px solid var(--line);background:rgba(5,10,22,.55);
+    color:var(--text);font-size:14px;padding:11px 13px;outline:none;cursor:pointer;transition:.15s;
+  }
+  select:focus{border-color:rgba(111,157,255,.55)}
+  .btn{display:inline-flex;align-items:center;gap:8px;font-weight:600}
+  .btn:hover{border-color:var(--line-strong);background:var(--panel-2)}
+  .btn:disabled{opacity:.5;cursor:default}
+  .btn.primary{border-color:rgba(61,220,191,.45);background:rgba(61,220,191,.12);color:#bff6ea}
+  .btn.primary:hover{background:rgba(61,220,191,.19)}
+  .btn .spin{width:13px;height:13px;border-radius:50%;border:2px solid rgba(255,255,255,.25);border-top-color:#fff;animation:rot .8s linear infinite;display:none}
+  .btn.busy .spin{display:inline-block}
+  @keyframes rot{to{transform:rotate(360deg)}}
+  .switch{display:inline-flex;align-items:center;gap:8px;font-size:13px;color:var(--muted);user-select:none;cursor:pointer;padding:0 4px}
+  .switch input{appearance:none;width:34px;height:19px;border-radius:999px;background:rgba(255,255,255,.12);position:relative;outline:none;cursor:pointer;transition:.2s;margin:0}
+  .switch input::after{content:"";position:absolute;left:2px;top:2px;width:15px;height:15px;border-radius:50%;background:#fff;transition:.2s}
+  .switch input:checked{background:rgba(61,220,191,.45)}
+  .switch input:checked::after{left:17px}
+
+  .query-row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:10px 14px;margin-bottom:16px;font-size:13px;color:var(--muted)}
+  .query-row input.kw{flex:1 1 240px;min-width:200px;cursor:text;padding:9px 12px;font-size:13.5px}
+  .query-row .hint{color:var(--muted-2)}
+
+  /* ── статистика ── */
+  .stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:14px}
+  .tile{position:relative;padding:16px 18px;border-radius:16px;background:var(--panel);border:1px solid var(--line);overflow:hidden}
+  .tile::before{content:"";position:absolute;left:0;top:0;height:2px;width:100%;background:linear-gradient(90deg,var(--accent),transparent 70%);opacity:.75}
+  .tile .t-label{font-size:11.5px;letter-spacing:.07em;text-transform:uppercase;color:var(--muted-2)}
+  .tile .t-value{font-size:26px;font-weight:750;letter-spacing:-.02em;margin-top:7px;line-height:1.1}
+  .tile .t-value small{font-size:15px;font-weight:600;color:var(--muted)}
+  .tile.accent-2::before{background:linear-gradient(90deg,var(--accent-2),transparent 70%)}
+  .tile.accent-3::before{background:linear-gradient(90deg,var(--warn),transparent 70%)}
+
+  .meta-row{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;font-size:12.5px;color:var(--muted-2);margin:2px 2px 16px}
+  .meta-row .right{display:flex;align-items:center;gap:10px}
+  .chip{display:inline-flex;align-items:center;gap:7px;padding:5px 11px;border-radius:999px;background:var(--panel);border:1px solid var(--line);color:var(--muted);font-size:12.5px}
+
+  .progress{display:none;align-items:center;gap:12px;margin:0 2px 14px;font-size:12.5px;color:var(--muted)}
+  .progress.on{display:flex}
+  .progress .track{flex:1;height:6px;border-radius:999px;background:rgba(255,255,255,.08);overflow:hidden}
+  .progress .bar{height:100%;width:0%;border-radius:999px;background:linear-gradient(90deg,var(--accent),var(--accent-2));transition:width .4s ease}
+
+  .error-box{display:none;padding:14px 16px;border-radius:14px;background:rgba(255,107,129,.08);border:1px solid rgba(255,107,129,.35);color:#ffc3cc;font-size:13.5px;margin-bottom:14px;line-height:1.45}
+  .error-box.on{display:block}
+  .error-box code{color:#ffdbe1;background:rgba(255,107,129,.12);padding:1px 5px;border-radius:6px}
+  .warn-box{display:none;padding:14px 16px;border-radius:14px;background:rgba(255,193,94,.09);border:1px solid rgba(255,193,94,.38);color:#ffe2b0;font-size:13.5px;line-height:1.45;margin-bottom:14px}
+  .warn-box.on{display:block}
+
+  /* ── журнал отбора: «на проверку» и «отсеяно» ── */
+  .audit{margin-top:16px;border:1px solid var(--line);border-radius:14px;background:var(--panel);overflow:hidden}
+  .audit[hidden]{display:none}
+  .audit>summary{cursor:pointer;list-style:none;display:flex;align-items:center;gap:10px;padding:13px 16px;font-size:13.5px;color:var(--muted);user-select:none}
+  .audit>summary::-webkit-details-marker{display:none}
+  .audit>summary::before{content:"▸";color:var(--muted-2);font-size:11px;transition:.15s}
+  .audit[open]>summary::before{transform:rotate(90deg)}
+  .audit>summary:hover{background:rgba(255,255,255,.04);color:var(--text)}
+  .audit-count{background:rgba(255,255,255,.08);border:1px solid var(--line);border-radius:999px;padding:1px 9px;font-size:12px;color:var(--text);margin-left:auto}
+  .audit-body{padding:0 12px 12px;display:grid;gap:8px}
+  .audit-note{font-size:12px;color:var(--muted-2);line-height:1.5;padding:0 4px}
+  .areasons{display:flex;flex-wrap:wrap;gap:6px;padding:2px 4px 6px}
+  .areason{color:var(--warn);background:rgba(255,193,94,.12);border:1px solid rgba(255,193,94,.3);border-radius:999px;padding:2px 9px;font-size:11.5px;white-space:nowrap}
+  .arow{padding:11px 13px;border-radius:11px;background:rgba(255,255,255,.03);border:1px solid var(--line);display:grid;gap:6px}
+  .arow .ahead{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:11.5px;color:var(--muted-2)}
+  .arow .aobj{font-size:13.8px;line-height:1.42;color:#dbe3f5;overflow-wrap:anywhere}
+  .arow .afoot{display:flex;justify-content:space-between;gap:10px;align-items:center;font-size:12px;color:var(--muted);flex-wrap:wrap}
+  .arow .afoot a{color:var(--accent);text-decoration:none}
+  .arow .afoot a:hover{text-decoration:underline}
+  .file-warn{display:none;padding:16px 18px;border-radius:14px;background:rgba(255,193,94,.10);border:1px solid rgba(255,193,94,.45);color:#ffe2b0;font-size:14px;line-height:1.55;margin-bottom:16px}
+  .file-warn.on{display:block}
+  .file-warn b{color:#fff}
+  .file-warn code{color:#fff;background:rgba(255,193,94,.16);padding:2px 7px;border-radius:6px;font-size:13.5px}
+
+  /* ── уведомления в Telegram ── */
+  .notify .audit-body{gap:0;padding-bottom:8px}
+  .nstep{display:flex;gap:12px;padding:14px 4px;border-top:1px solid var(--line)}
+  .nstep:first-of-type{border-top:0}
+  .nstep-num{flex:0 0 auto;width:24px;height:24px;border-radius:8px;display:grid;place-items:center;font-size:12.5px;font-weight:700;color:#bff6ea;background:rgba(61,220,191,.14);border:1px solid rgba(61,220,191,.3)}
+  .nstep.done .nstep-num{color:var(--ok);background:rgba(87,211,140,.12);border-color:rgba(87,211,140,.3)}
+  .nstep-body{flex:1;min-width:0;display:grid;gap:9px}
+  .nstep-title{font-size:13.5px;font-weight:650;color:var(--text);display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}
+  .nstep-title small{font-weight:500;color:var(--muted-2);font-size:12px}
+  .nrow{display:flex;gap:9px;align-items:center;flex-wrap:wrap}
+  .ninput{flex:1 1 260px;min-width:200px;padding:10px 12px;border-radius:11px;border:1px solid var(--line);background:rgba(5,10,22,.55);color:var(--text);font-size:13.5px;outline:none;font-family:ui-monospace,Consolas,monospace;transition:.15s}
+  .ninput:focus{border-color:rgba(61,220,191,.55);box-shadow:0 0 0 3px rgba(61,220,191,.1)}
+  .ninput::placeholder{color:var(--muted-2);font-family:"Segoe UI",sans-serif}
+  .nhint{font-size:12px;color:var(--muted-2);line-height:1.45}
+  .ninfo{font-size:12.5px;color:var(--muted);line-height:1.55;overflow-wrap:anywhere}
+  .ninfo b{color:var(--text)}
+  .ninfo .err{color:var(--danger)}
+  .ninfo .ok{color:var(--ok)}
+  .ninfo a{color:var(--accent);text-decoration:none;border-bottom:1px dotted rgba(61,220,191,.4)}
+  .ninfo a:hover{border-bottom-style:solid}
+  .ncands{display:flex;gap:8px;flex-wrap:wrap}
+  .ncand{border-radius:11px;border:1px solid var(--line);background:rgba(255,255,255,.04);color:var(--text);padding:9px 13px;font-size:13px;cursor:pointer;text-align:left;display:grid;gap:2px;transition:.15s}
+  .ncand:hover{border-color:rgba(61,220,191,.5);background:rgba(61,220,191,.1)}
+  .ncand small{color:var(--muted-2);font-size:11.5px}
+  .ncand.busy{opacity:.6;pointer-events:none}
+  .nstat{display:flex;gap:14px;flex-wrap:wrap;padding:11px 4px 2px;border-top:1px solid var(--line);font-size:12px;color:var(--muted-2)}
+  .nstat .err{color:var(--danger)}
+  .nbadge-ok{color:#bff6ea;background:rgba(61,220,191,.16);border-color:rgba(61,220,191,.35)}
+  .nbadge-off{color:var(--muted);background:rgba(255,255,255,.06)}
+  .nbadge-warn{color:#ffe2b0;background:rgba(255,193,94,.14);border-color:rgba(255,193,94,.32)}
+
+  /* ── карточки ── */
+  .list{display:grid;grid-template-columns:repeat(auto-fill,minmax(410px,1fr));gap:14px;align-items:start}
+  .card{
+    padding:18px 18px 15px;border-radius:var(--radius);background:var(--panel);
+    border:1px solid var(--line);transition:transform .16s ease,border-color .16s ease,background .16s;
+    animation:in .28s ease both;
+  }
+  @keyframes in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+  .card:hover{transform:translateY(-2px);border-color:var(--line-strong);background:rgba(255,255,255,.06)}
+  .card-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .badge{font-size:10.5px;letter-spacing:.06em;text-transform:uppercase;font-weight:700;padding:3px 9px;border-radius:999px;border:1px solid transparent}
+  .law44{color:#a9c8ff;background:rgba(111,157,255,.14);border-color:rgba(111,157,255,.28)}
+  .law223{color:#d3b6ff;background:rgba(160,120,255,.14);border-color:rgba(160,120,255,.28)}
+  .stage-badge{color:var(--muted);background:rgba(255,255,255,.06);border-color:rgba(255,255,255,.08);text-transform:none;letter-spacing:0;font-weight:600}
+  .new-badge{color:#bff6ea;background:rgba(61,220,191,.16);border-color:rgba(61,220,191,.35)}
+  .num{margin-left:auto;font-size:11.5px;color:var(--muted-2);font-variant-numeric:tabular-nums;letter-spacing:.01em}
+  .object{margin:11px 0 9px;font-size:16.5px;line-height:1.34;font-weight:650;letter-spacing:-.01em;overflow-wrap:anywhere}
+  .customer{display:flex;align-items:flex-start;gap:7px;font-size:13px;color:var(--muted);line-height:1.4;overflow-wrap:anywhere}
+  .customer svg{width:14px;height:14px;flex:0 0 auto;margin-top:2px;color:var(--muted-2)}
+  .facts{display:grid;grid-template-columns:1.1fr 1.05fr .9fr;gap:10px;margin-top:15px;padding-top:13px;border-top:1px solid var(--line)}
+  .fact .f-label{font-size:10.5px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted-2)}
+  .fact .f-value{font-size:14.5px;font-weight:650;margin-top:4px;font-variant-numeric:tabular-nums}
+  .f-value.crit{color:var(--danger)}
+  .f-value.warn{color:var(--warn)}
+  .f-value.ok{color:var(--ok)}
+  .f-value.muted{color:var(--muted)}
+  .card-foot{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:14px}
+  .card-foot a{color:var(--accent);text-decoration:none;font-size:13.5px;font-weight:600;display:inline-flex;align-items:center;gap:6px}
+  .card-foot a:hover{text-decoration:underline}
+  .verify{font-size:11.5px;color:var(--muted-2);display:inline-flex;align-items:center;gap:5px;cursor:help}
+  .verify.confirmed{color:rgba(87,211,140,.75)}
+
+  .empty{padding:52px 24px;text-align:center;border:1px dashed rgba(255,255,255,.14);border-radius:var(--radius);color:var(--muted);grid-column:1/-1}
+  .empty .big{font-size:34px;margin-bottom:10px;opacity:.8}
+  .empty b{color:var(--text)}
+  .skel{height:150px;border-radius:var(--radius);background:linear-gradient(100deg,rgba(255,255,255,.045) 30%,rgba(255,255,255,.09) 50%,rgba(255,255,255,.045) 70%);background-size:220% 100%;animation:sh 1.4s linear infinite;border:1px solid var(--line)}
+  @keyframes sh{to{background-position:-220% 0}}
+
+  footer{margin-top:34px;padding-top:18px;border-top:1px solid var(--line);color:var(--muted-2);font-size:12.5px;line-height:1.65;display:flex;justify-content:space-between;gap:18px;flex-wrap:wrap}
+  footer a{color:var(--muted);text-decoration:none;border-bottom:1px dotted rgba(147,160,189,.5)}
+  footer a:hover{color:var(--text)}
+  .toast{
+    position:fixed;left:50%;bottom:26px;transform:translate(-50%,14px);opacity:0;pointer-events:none;
+    padding:12px 18px;border-radius:12px;background:#141d31;border:1px solid var(--line-strong);color:var(--text);
+    font-size:13.5px;box-shadow:var(--shadow);transition:.25s;z-index:50;max-width:min(560px,calc(100vw - 40px));
+  }
+  .toast.on{opacity:1;transform:translate(-50%,0)}
+
+  @media (max-width:900px){
+    .stats{grid-template-columns:repeat(2,minmax(0,1fr))}
+    .list{grid-template-columns:1fr}
+    h1{font-size:23px}
+  }
+  @media (max-width:560px){
+    .wrap{padding:20px 14px 48px}
+    .facts{grid-template-columns:1fr 1fr}
+    .num{margin-left:0;width:100%}
+  }
+</style>
+</head>
+<body>
+<div class="bg"></div>
+<div class="wrap">
+
+  <div class="file-warn" id="fileWarn">
+    <b>Страница открыта как файл — данные прийти не могут.</b><br>
+    Приложение работает через локальный сервер. Закройте эту вкладку и запустите
+    <code>start.bat</code> в папке <code>kostroma-live</code> — он откроет
+    <code>http://127.0.0.1:8777</code>. Либо откройте этот адрес вручную.
+  </div>
+
+  <header class="hero">
+    <div class="brand">
+      <div class="mark">К</div>
+      <div>
+        <h1>Закупки Костромы</h1>
+        <p class="sub" id="subtitle">открытый приём заявок · 44-ФЗ и 223-ФЗ · источник — ЕИС</p>
+      </div>
+    </div>
+    <div class="live" id="live">
+      <span class="dot"></span>
+      <span id="liveText">подключаюсь к серверу…</span>
+    </div>
+  </header>
+
+  <section class="panel toolbar">
+    <div class="search">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/></svg>
+      <input id="q" type="search" placeholder="Фильтр по объекту или заказчику…" autocomplete="off">
+    </div>
+    <select id="sort" title="Сортировка">
+      <option value="deadline">Сначала срочные</option>
+      <option value="price">Сначала дорогие</option>
+      <option value="placed">Сначала новые</option>
+    </select>
+    <label class="switch" title="Скрыть закупки с истёкшим сроком подачи">
+      <input type="checkbox" id="activeOnly" checked>
+      срок не истёк
+    </label>
+    <button class="btn primary" id="refreshBtn"><span class="spin"></span>Обновить сейчас</button>
+  </section>
+
+  <section class="panel query-row">
+    <span>Запрос к ЕИС:</span>
+    <input class="kw" id="keyword" type="text" placeholder="ремонт автомобильных дорог" autocomplete="off">
+    <button class="btn" id="applyKeyword">Искать в ЕИС</button>
+    <span class="hint">смена запроса запускает новое сканирование</span>
+  </section>
+
+  <section class="stats">
+    <div class="tile">
+      <div class="t-label">Закупок найдено</div>
+      <div class="t-value" id="statCount">—</div>
+    </div>
+    <div class="tile accent-2">
+      <div class="t-label">Сумма НМЦК</div>
+      <div class="t-value" id="statSum">—</div>
+    </div>
+    <div class="tile accent-3">
+      <div class="t-label">Ближайший срок</div>
+      <div class="t-value" id="statSoon">—</div>
+    </div>
+    <div class="tile">
+      <div class="t-label">Новых за 3 дня</div>
+      <div class="t-value" id="statNew">—</div>
+    </div>
+  </section>
+
+  <div class="meta-row">
+    <div id="metaText">данные ещё не получены</div>
+    <div class="right">
+      <span class="chip" id="countdown">—</span>
+    </div>
+  </div>
+
+  <div class="progress" id="progress">
+    <div class="track"><div class="bar" id="progressBar"></div></div>
+    <span id="progressText">сканирую ЕИС…</span>
+  </div>
+
+  <div class="error-box" id="errorBox"></div>
+
+  <div class="warn-box" id="warnBox"></div>
+
+  <main class="list" id="list">
+    <div class="skel"></div><div class="skel"></div><div class="skel"></div><div class="skel"></div>
+  </main>
+
+  <details class="audit" id="reviewBox" hidden>
+    <summary>Возможно по теме — проверьте<span class="audit-count" id="reviewCount">0</span></summary>
+    <div class="audit-body">
+      <div class="audit-note">В названии есть дорога, но нет слов о работах (или наоборот). Автоматически не отсеиваем, чтобы не потерять нужное, — но в главный список не ставим.</div>
+      <div id="reviewList"></div>
+    </div>
+  </details>
+
+  <details class="audit" id="offBox" hidden>
+    <summary>Отсеяно как не по теме — с причиной<span class="audit-count" id="offCount">0</span></summary>
+    <div class="audit-body">
+      <div class="audit-note">Эти закупки попали в выдачу ЕИС из-за поиска по названию заказчика или из-за слов «ремонт»/«обслуживание». Здесь они остаются для сверки: если что-то нужное попало сюда — правится правило в lib/relevance.mjs и закрепляется тестом.</div>
+      <div id="offList"></div>
+    </div>
+  </details>
+
+  <details class="audit notify" id="notifyBox">
+    <summary>Уведомления в Telegram<span class="audit-count nbadge-off" id="notifyState">не подключено</span></summary>
+    <div class="audit-body">
+      <div class="audit-note">
+        Бот в Telegram присылает отдельное сообщение о каждой новой закупке из главного списка.
+        Токен хранится только на этом компьютере (data/telegram.json) и на страницу не возвращается.
+        По закупкам, которые уже были в списке на момент настройки, сообщений не будет — только по новым.
+      </div>
+
+      <div class="nstep" id="nstep1">
+        <div class="nstep-num">1</div>
+        <div class="nstep-body">
+          <div class="nstep-title">Токен бота <small>в Telegram напишите @BotFather → /newbot → скопируйте токен</small></div>
+          <div class="nrow">
+            <input class="ninput" id="tgToken" type="password" placeholder="вставьте токен вида 123456789:AAH…" autocomplete="off" spellcheck="false">
+            <button class="btn" id="tgConnect"><span class="spin"></span>Подключить</button>
+          </div>
+          <div class="ninfo" id="tgBotInfo">Бот не подключён.</div>
+          <div class="nrow">
+            <input class="ninput" id="tgProxy" placeholder="прокси, если Telegram недоступен: http://127.0.0.1:10809 или socks5://127.0.0.1:10808" autocomplete="off" spellcheck="false">
+            <button class="btn" id="tgProxySave"><span class="spin"></span>Сохранить прокси</button>
+          </div>
+          <div class="ninfo" id="tgProxyInfo">Соединение: напрямую.</div>
+        </div>
+      </div>
+
+      <div class="nstep" id="nstep2">
+        <div class="nstep-num">2</div>
+        <div class="nstep-body">
+          <div class="nstep-title">Куда присылать</div>
+          <div class="nrow">
+            <button class="btn" id="tgFind" disabled><span class="spin"></span>Найти мой чат</button>
+            <button class="btn" id="tgUnbind" hidden>Отвязать</button>
+            <span class="nhint">откройте бота в Telegram, нажмите «Запустить» или отправьте ему сообщение — потом нажмите «Найти мой чат»</span>
+          </div>
+          <div class="ncands" id="tgCands"></div>
+          <div class="ninfo" id="tgTargetInfo">Чат не выбран.</div>
+        </div>
+      </div>
+
+      <div class="nstep" id="nstep3">
+        <div class="nstep-num">3</div>
+        <div class="nstep-body">
+          <div class="nstep-title">Отправка</div>
+          <div class="nrow">
+            <label class="switch" title="Выключить, чтобы не присылать новые закупки">
+              <input type="checkbox" id="tgEnabled" disabled>
+              присылать новые закупки
+            </label>
+            <button class="btn" id="tgTest" disabled><span class="spin"></span>Прислать тест</button>
+            <button class="btn" id="tgList" disabled title="прислать в Telegram перечень закупок, которые есть в списке сейчас"><span class="spin"></span>Прислать список закупок</button>
+            <button class="btn" id="tgForget" disabled>Забыть бота</button>
+          </div>
+          <div class="ninfo" id="tgSendInfo">Сообщений пока не было.</div>
+          <div class="ninfo" id="tgCommands">
+            Бот отвечает на команды из Telegram (работает, пока запущен сервер):
+            <b>/list</b> — список сейчас, <b>/today</b> — сроки на сегодня и завтра,
+            <b>/week</b> — на неделю, <b>/status</b> — состояние,
+            <b>/refresh</b> — обновить сейчас, <b>/key</b> — сменить запрос,
+            <b>/on</b> и <b>/off</b> — уведомления, <b>/help</b> — подсказка.
+            То же можно набрать по-русски: «список», «сроки», «неделя», «статус», «обновить».
+          </div>
+        </div>
+      </div>
+
+      <div class="nstat" id="tgStat"></div>
+    </div>
+  </details>
+
+  <footer>
+    <div>
+      Данные: <a href="https://zakupki.gov.ru/epz/order/extendedsearch/results.html" target="_blank" rel="noopener">ЕИС zakupki.gov.ru</a>.
+      Отбираются закупки с открытым приёмом заявок, у которых заказчик — организация Костромской области:
+      по названию («Кострома…») и по учётной карточке (адрес «Костромская область» / ИНН с кодом 44).
+    </div>
+    <div>Сервер работает локально или на VPS · обновление ЕИС каждые 15 минут · уведомления и команды — в Telegram</div>
+  </footer>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+(() => {
+  'use strict';
+
+  const $ = s => document.querySelector(s);
+  const els = {
+    live: $('#live'), liveText: $('#liveText'), subtitle: $('#subtitle'),
+    q: $('#q'), sort: $('#sort'), activeOnly: $('#activeOnly'),
+    refreshBtn: $('#refreshBtn'), keyword: $('#keyword'), applyKeyword: $('#applyKeyword'),
+    statCount: $('#statCount'), statSum: $('#statSum'), statSoon: $('#statSoon'), statNew: $('#statNew'),
+    metaText: $('#metaText'), countdown: $('#countdown'),
+    progress: $('#progress'), progressBar: $('#progressBar'), progressText: $('#progressText'),
+    errorBox: $('#errorBox'), list: $('#list'), toast: $('#toast'), fileWarn: $('#fileWarn'),
+    warnBox: $('#warnBox'),
+    reviewBox: $('#reviewBox'), reviewCount: $('#reviewCount'), reviewList: $('#reviewList'),
+    offBox: $('#offBox'), offCount: $('#offCount'), offList: $('#offList'),
+    notifyBox: $('#notifyBox'), notifyState: $('#notifyState'),
+    nstep1: $('#nstep1'), nstep2: $('#nstep2'), nstep3: $('#nstep3'),
+    tgToken: $('#tgToken'), tgConnect: $('#tgConnect'), tgBotInfo: $('#tgBotInfo'),
+    tgProxy: $('#tgProxy'), tgProxySave: $('#tgProxySave'), tgProxyInfo: $('#tgProxyInfo'),
+    tgFind: $('#tgFind'), tgUnbind: $('#tgUnbind'), tgCands: $('#tgCands'), tgTargetInfo: $('#tgTargetInfo'),
+    tgEnabled: $('#tgEnabled'), tgTest: $('#tgTest'), tgList: $('#tgList'), tgForget: $('#tgForget'), tgSendInfo: $('#tgSendInfo'),
+    tgStat: $('#tgStat'),
+  };
+
+  const isFile = location.protocol === 'file:';
+
+  const S = {
+    snapshot: null,
+    state: null,
+    alerts: null,
+    alertsOpened: false,
+    q: '',
+    sort: 'deadline',
+    activeOnly: true,
+    es: null,
+    sseOpen: false,
+    pollTimer: null,
+    tickTimer: null,
+    lastDataAt: null,
+    toastTimer: null,
+  };
+
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  const nf = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 0 });
+
+  function fmtMoney(v) {
+    if (v == null || !Number.isFinite(v)) return '—';
+    if (v >= 1e9) return (v / 1e9).toLocaleString('ru-RU', { maximumFractionDigits: 1 }) + ' млрд ₽';
+    if (v >= 1e6) return (v / 1e6).toLocaleString('ru-RU', { maximumFractionDigits: 1 }) + ' млн ₽';
+    if (v >= 1e3) return nf.format(Math.round(v / 1e3)) + ' тыс. ₽';
+    return nf.format(Math.round(v)) + ' ₽';
+  }
+
+  function parseRu(s) {
+    const m = (s || '').match(/(\d{2})\.(\d{2})\.(\d{4})/);
+    if (!m) return null;
+    return new Date(Number(m[3]), Number(m[2]) - 1, Number(m[1]));
+  }
+
+  function daysText(d) {
+    if (d == null) return 'срок не указан';
+    if (d < 0) return 'срок истёк';
+    if (d === 0) return 'сегодня';
+    if (d === 1) return 'завтра';
+    return 'через ' + d + ' дн.';
+  }
+
+  function isNew(item) {
+    const d = parseRu(item.placed);
+    if (!d) return false;
+    return (Date.now() - d.getTime()) <= 3 * 86400000;
+  }
+
+  function relativeTime(iso) {
+    if (!iso) return '—';
+    const diff = Date.now() - new Date(iso).getTime();
+    if (diff < 0) return 'только что';
+    const m = Math.floor(diff / 60000);
+    if (m < 1) return 'только что';
+    if (m < 60) return m + ' мин назад';
+    const h = Math.floor(m / 60);
+    if (h < 24) return h + ' ч назад';
+    return Math.floor(h / 24) + ' дн назад';
+  }
+
+  function setLive(text, mode) {
+    els.liveText.textContent = text;
+    els.live.classList.toggle('warn', mode === 'warn');
+    els.live.classList.toggle('err', mode === 'err');
+  }
+
+  // Подсказка, если страницу открыли двойным кликом (file://), а не через сервер
+  function fileWarn(on) {
+    if (els.fileWarn) els.fileWarn.classList.toggle('on', !!on);
+  }
+
+  function toast(msg) {
+    els.toast.textContent = msg;
+    els.toast.classList.add('on');
+    clearTimeout(S.toastTimer);
+    S.toastTimer = setTimeout(() => els.toast.classList.remove('on'), 4200);
+  }
+
+  function filtered() {
+    const items = (S.snapshot && S.snapshot.items) || [];
+    const q = S.q.trim().toLowerCase();
+    let arr = items.filter(x => {
+      if (q) {
+        const hay = ((x.object || '') + ' ' + (x.customer || '')).toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      if (S.activeOnly && x.daysLeft != null && x.daysLeft < 0) return false;
+      return true;
+    });
+    const byDeadline = (a, b) => {
+      const da = a.deadline ? a.deadline.split('.').reverse().join('') : '99999999';
+      const db = b.deadline ? b.deadline.split('.').reverse().join('') : '99999999';
+      return da.localeCompare(db);
+    };
+    if (S.sort === 'price') arr.sort((a, b) => (b.price || 0) - (a.price || 0));
+    else if (S.sort === 'placed') {
+      arr.sort((a, b) => {
+        const da = a.placed ? a.placed.split('.').reverse().join('') : '0';
+        const db = b.placed ? b.placed.split('.').reverse().join('') : '0';
+        return db.localeCompare(da);
+      });
+    } else arr.sort(byDeadline);
+    return arr;
+  }
+
+  function cardHtml(x) {
+    const lawClass = x.law === '223-ФЗ' ? 'law223' : 'law44';
+    const lawText = x.law || 'закупка';
+    const dl = x.deadline || '';
+    let dlClass = 'muted';
+    if (x.daysLeft != null) {
+      if (x.daysLeft < 0) dlClass = 'crit';
+      else if (x.daysLeft <= 3) dlClass = 'crit';
+      else if (x.daysLeft <= 7) dlClass = 'warn';
+      else dlClass = 'ok';
+    }
+    const stageBadge = x.stage && x.stage !== 'Подача заявок'
+      ? `<span class="badge stage-badge">${esc(x.stage)}</span>` : '';
+    const newBadge = isNew(x) ? '<span class="badge new-badge">новое</span>' : '';
+    const verify = x.regionVerified
+      ? '<span class="verify confirmed" title="Регион заказчика подтверждён по учётной карточке организации в ЕИС">✓ регион подтверждён</span>'
+      : '<span class="verify" title="Регион определён по названию заказчика — карточку организации ещё не проверили">≈ регион по названию</span>';
+    return `
+      <article class="card">
+        <div class="card-head">
+          <span class="badge ${lawClass}">${esc(lawText)}</span>
+          ${stageBadge}${newBadge}
+          <span class="num">№ ${esc(x.num)}</span>
+        </div>
+        <h2 class="object">${esc(x.object || 'Объект закупки не указан')}</h2>
+        <div class="customer">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 21V9l8-5 8 5v12"/><path d="M9 21v-6h6v6"/><path d="M4 21h16"/></svg>
+          <span>${esc(x.customer || 'Заказчик не указан')}</span>
+        </div>
+        <div class="facts">
+          <div class="fact"><div class="f-label">НМЦК</div><div class="f-value">${fmtMoney(x.price)}</div></div>
+          <div class="fact"><div class="f-label">Подача заявок</div><div class="f-value ${dlClass}">${dl ? 'до ' + esc(dl) + ' · ' + daysText(x.daysLeft) : daysText(null)}</div></div>
+          <div class="fact"><div class="f-label">Размещено</div><div class="f-value muted">${esc(x.placed || '—')}</div></div>
+        </div>
+        <div class="card-foot">
+          <a href="${esc(x.link)}" target="_blank" rel="noopener">Открыть в ЕИС →</a>
+          ${verify}
+        </div>
+      </article>`;
+  }
+
+  function emptyHtml() {
+    if (!S.snapshot) {
+      const err = S.state && S.state.error;
+      if (err) {
+        return `<div class="empty"><div class="big">⚠️</div>Данных пока нет: <b>${esc(err)}</b><br><span style="font-size:13px">Повторная попытка — автоматически; можно нажать «Обновить сейчас».</span></div>`;
+      }
+      return `<div class="empty"><div class="big">⌛</div>Первое сканирование ЕИС…<br><span style="font-size:13px">это занимает до минуты — страница обновится сама</span></div>`;
+    }
+    if (S.snapshot.matched === 0) {
+      const extra = (S.snapshot.reviewed || 0) + (S.snapshot.offTopic || 0);
+      const hint = extra
+        ? `<br><span style="font-size:13px">Проверьте блоки «на проверку» и «отсеяно» ниже — там ${extra} закупок из этой выдачи.</span>`
+        : '<br><span style="font-size:13px">Попробуйте сменить запрос к ЕИС выше.</span>';
+      return `<div class="empty"><div class="big">🔍</div>Сейчас нет закупок Костромской области с открытым приёмом заявок по запросу <b>«${esc(S.snapshot.keyword)}»</b>.${hint}</div>`;
+    }
+    return `<div class="empty"><div class="big">⏳</div>Под текущие фильтры ничего не подошло.<br><span style="font-size:13px">Очистите поле фильтра или включите показ закупок с истёкшим сроком.</span></div>`;
+  }
+
+  // Строка журнала отбора: то же извещение, но без громоздкой карточки.
+  function auditRow(x) {
+    const lawClass = x.law === '223-ФЗ' ? 'law223' : 'law44';
+    return `<div class="arow">
+      <div class="ahead">
+        ${x.law ? `<span class="badge ${lawClass}">${esc(x.law)}</span>` : ''}
+        <span>№ ${esc(x.num)}</span>
+        ${x.reason ? `<span class="areason">${esc(x.reason)}</span>` : ''}
+      </div>
+      <div class="aobj">${esc(x.object || 'Объект закупки не указан')}</div>
+      <div class="afoot">
+        <span>${esc(x.customer || '')}</span>
+        <span>${fmtMoney(x.price)} · <a href="${esc(x.link)}" target="_blank" rel="noopener">ЕИС →</a></span>
+      </div>
+    </div>`;
+  }
+
+  function renderExtras() {
+    const snap = S.snapshot || {};
+    const review = snap.reviewItems || [];
+    const off = snap.offItems || [];
+    if (els.reviewBox) {
+      els.reviewBox.hidden = review.length === 0;
+      els.reviewCount.textContent = review.length;
+      els.reviewList.innerHTML = review.map(auditRow).join('');
+    }
+    if (els.offBox) {
+      const total = snap.offTopic || off.length;
+      els.offBox.hidden = total === 0;
+      els.offCount.textContent = total;
+      const reasons = Object.entries(snap.offReasons || {}).sort((a, b) => b[1] - a[1]);
+      const head = reasons.length
+        ? `<div class="areasons">${reasons.map(([r, n]) => `<span class="areason">${esc(r)} — ${n}</span>`).join('')}</div>`
+        : '';
+      const tail = total > off.length
+        ? `<div class="audit-note">показаны первые ${off.length} из ${total}; полный список за текущий цикл — в data/offtopic-history.json</div>`
+        : '';
+      els.offList.innerHTML = head + off.map(auditRow).join('') + tail;
+    }
+  }
+
+  // ── уведомления в Telegram ──────────────────────────────────────────────────
+  function tgSummary(a) {
+    if (!a.hasToken) return ['не подключено', 'nbadge-off'];
+    if (!a.target) return ['нужно выбрать чат', 'nbadge-warn'];
+    return a.enabled ? ['включено', 'nbadge-ok'] : ['выключено', 'nbadge-off'];
+  }
+
+  function renderAlerts() {
+    const a = S.alerts || {};
+    const [text, badge] = tgSummary(a);
+    els.notifyState.textContent = text;
+    els.notifyState.className = 'audit-count ' + badge;
+
+    // Пока уведомления не настроены — показываем панель сразу, чтобы её не искали.
+    if (!S.alertsOpened && S.alerts) {
+      S.alertsOpened = true;
+      if (!a.configured) els.notifyBox.open = true;
+    }
+
+    const botName = a.bot && (a.bot.username ? '@' + a.bot.username : a.bot.name);
+    els.tgBotInfo.innerHTML = a.hasToken
+      ? 'Бот: <b>' + esc(botName || 'подключён') + '</b>' + (a.tokenMask ? ' · токен ' + esc(a.tokenMask) : '')
+      : 'Бот не подключён. Нужен токен: в Telegram напишите <a href="https://t.me/BotFather" target="_blank" rel="noopener">@BotFather</a> → <b>/newbot</b> → скопируйте токен вида 123456789:AAH…';
+    els.nstep1.classList.toggle('done', !!a.hasToken);
+
+    // Прокси: показываем, что реально используется, и подсказываем при блокировке.
+    if (document.activeElement !== els.tgProxy) els.tgProxy.value = (a.proxy && a.proxy.value) || '';
+    const proxy = a.proxy || {};
+    els.tgProxyInfo.innerHTML = proxy.configured
+      ? (proxy.invalid
+        ? '<span class="err">Прокси: ' + esc(proxy.label) + '</span>'
+        : 'Прокси: <b>' + esc(proxy.label) + '</b>' + (proxy.source === 'env' ? ' <span class="nhint">· из переменной окружения</span>' : ''))
+      : 'Соединение: напрямую. Если «Подключить» не может достучаться до Telegram — включите VPN и укажите здесь его прокси (v2rayN: http://127.0.0.1:10809, socks5://127.0.0.1:10808).';
+
+    const bound = !!(a.target && a.target.id);
+    els.tgFind.disabled = !a.hasToken;
+    els.tgUnbind.hidden = !bound;
+    els.tgTargetInfo.innerHTML = bound
+      ? 'Куда: <b>' + esc(a.target.title || (a.target.kind === 'chat' ? 'групповой чат' : 'личный диалог')) + '</b>'
+        + (a.target.username ? ' <span class="nhint">· @' + esc(a.target.username) + '</span>' : '')
+        + (a.target.kind === 'chat' ? ' <span class="nhint">· бот должен быть в этом чате</span>' : '')
+      : 'Чат не выбран.';
+    els.nstep2.classList.toggle('done', bound);
+    els.nstep3.classList.toggle('done', bound && !!a.enabled);
+
+    els.tgEnabled.checked = !!a.enabled;
+    els.tgEnabled.disabled = !bound;
+    els.tgTest.disabled = !bound;
+    els.tgList.disabled = !bound;
+    els.tgForget.disabled = !a.hasToken;
+
+    const bits = [];
+    if (a.lastSentAt) bits.push('последнее сообщение ' + relativeTime(a.lastSentAt));
+    if (a.sentTotal) bits.push('известно закупок: ' + a.sentTotal);
+    if (a.queued) bits.push('в очереди на повтор: ' + a.queued);
+    if (a.busy) bits.push('отправляю…');
+    let sendInfo = bits.length ? esc(bits.join('  ·  ')) : 'Сообщений пока не было.';
+    if (a.lastError) {
+      sendInfo += '<div class="err">Последняя ошибка: ' + esc(a.lastError)
+        + (a.lastErrorAt ? ' (' + relativeTime(a.lastErrorAt) + ')' : '') + '</div>';
+    }
+    els.tgSendInfo.innerHTML = sendInfo;
+
+    const stat = [];
+    if (a.proxy && !a.proxy.invalid) stat.push('соединение: ' + (a.proxy.configured ? a.proxy.label : 'напрямую'));
+    if (a.baselineAt) stat.push('считаю новыми только появившиеся после ' + new Date(a.baselineAt).toLocaleString('ru-RU'));
+    if (a.stats && a.stats.sent) stat.push('всего отправлено: ' + a.stats.sent);
+    if (a.stats && a.stats.failed) stat.push('ошибок отправки: ' + a.stats.failed);
+    els.tgStat.innerHTML = stat.join('  ·  ');
+  }
+
+  async function alertsApi(path, body) {
+    // Все настройки уведомлений меняются только POST — GET для этого не годится.
+    const res = await fetch('/api/alerts' + path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body === undefined ? {} : body),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (data.alerts) { S.alerts = data.alerts; renderAlerts(); }
+    if (!res.ok || data.ok === false) throw new Error(data.error || ('HTTP ' + res.status));
+    return data;
+  }
+
+  async function alertsBusy(btn, fn) {
+    btn.classList.add('busy');
+    btn.disabled = true;
+    try { await fn(); }
+    catch (e) { toast(e.message || 'Не получилось'); }
+    finally {
+      btn.classList.remove('busy');
+      btn.disabled = false;
+      renderAlerts();
+    }
+  }
+
+  function renderList() {
+    if (!S.snapshot) {
+      els.list.innerHTML = (S.state && S.state.error)
+        ? emptyHtml()
+        : `<div class="skel"></div><div class="skel"></div><div class="skel"></div><div class="skel"></div>`;
+      return;
+    }
+    const arr = filtered();
+    els.list.innerHTML = arr.length ? arr.map(cardHtml).join('') : emptyHtml();
+  }
+
+  function renderStats() {
+    const snap = S.snapshot;
+    if (!snap) {
+      for (const k of ['statCount', 'statSum', 'statSoon', 'statNew']) els[k].textContent = '—';
+      return;
+    }
+    const items = snap.items || [];
+    els.statCount.innerHTML = nf.format(snap.matched) + ' <small>' + plural(snap.matched) + '</small>';
+    els.statSum.textContent = fmtMoney(snap.sum);
+    els.statSoon.textContent = snap.soonestDays == null ? '—' : (snap.soonestDays <= 0 ? 'сегодня' : snap.soonestDays + ' дн');
+    els.statNew.innerHTML = nf.format(items.filter(isNew).length);
+  }
+
+  function plural(n) {
+    const a = Math.abs(n) % 100;
+    const b = a % 10;
+    if (a > 10 && a < 20) return 'закупок';
+    if (b === 1) return 'закупка';
+    if (b >= 2 && b <= 4) return 'закупки';
+    return 'закупок';
+  }
+
+  function renderMeta() {
+    const snap = S.snapshot;
+    if (!snap) { els.metaText.textContent = 'данные ещё не получены'; return; }
+    const parts = [];
+    parts.push('обновлено ' + relativeTime(snap.updatedAt));
+    parts.push('просмотрено ' + nf.format(snap.scanned) + ' закупок по всему запросу');
+    if (snap.totalPages) {
+      parts.push(snap.pages <= snap.totalPages
+        ? 'страниц ' + snap.pages + ' из ' + snap.totalPages
+        : 'страниц ' + snap.pages);
+    }
+    parts.push('отобрано ' + snap.matched);
+    if (snap.reviewed) parts.push('на проверку ' + snap.reviewed);
+    if (snap.offTopic) parts.push('отсеяно не по теме ' + snap.offTopic);
+    els.metaText.textContent = parts.join('  ·  ');
+  }
+
+  function renderCountdown() {
+    const st = S.state || {};
+    let text = '—';
+    let mode = '';
+    if (st.refreshing) { text = 'идёт сканирование ЕИС…'; mode = 'warn'; }
+    else if (st.nextRefreshAt) {
+      const left = Math.max(0, Math.round((new Date(st.nextRefreshAt).getTime() - Date.now()) / 1000));
+      const m = Math.floor(left / 60);
+      const s = left % 60;
+      text = 'следующее обновление через ' + m + ':' + String(s).padStart(2, '0');
+    } else if (st.error) { text = 'обновление не удалось — повтор позже'; mode = 'err'; }
+    els.countdown.textContent = text;
+  }
+
+  function renderLive() {
+    const st = S.state || {};
+    const snap = S.snapshot;
+    if (st.refreshing) {
+      setLive('сканирую ЕИС…', 'warn');
+      els.refreshBtn.classList.add('busy');
+      els.refreshBtn.disabled = true;
+    } else if (st.error && !snap) {
+      setLive('нет данных ЕИС', 'err');
+      els.refreshBtn.classList.remove('busy');
+      els.refreshBtn.disabled = false;
+    } else {
+      setLive('онлайн · обновлено ' + relativeTime(st.lastFinishedAt ? new Date(st.lastFinishedAt).toISOString() : snap && snap.updatedAt), S.sseOpen ? '' : 'warn');
+      els.refreshBtn.classList.remove('busy');
+      els.refreshBtn.disabled = false;
+    }
+    els.refreshBtn.classList.toggle('busy', !!st.refreshing);
+    const err = st.error;
+    if (err) {
+      els.errorBox.classList.add('on');
+      els.errorBox.innerHTML = 'Не удалось обновить данные: <code>' + esc(err) + '</code>. Показаны последние успешно полученные закупки.';
+    } else {
+      els.errorBox.classList.remove('on');
+    }
+    if (snap && snap.warn) {
+      els.warnBox.classList.add('on');
+      els.warnBox.textContent = snap.warn;
+    } else {
+      els.warnBox.classList.remove('on');
+    }
+    renderCountdown();
+  }
+
+  function renderProgress() {
+    const st = S.state || {};
+    if (st.refreshing && st.progress) {
+      els.progress.classList.add('on');
+      const p = st.progress;
+      const pct = p.pages ? Math.min(100, Math.round((p.page / p.pages) * 100)) : (p.scanned ? Math.min(90, p.scanned / 30) : 10);
+      els.progressBar.style.width = pct + '%';
+      els.progressText.textContent = p.pages
+        ? `сканирую страницу ${p.page} из ${p.pages} · просмотрено ${nf.format(p.scanned)}`
+        : `просмотрено ${nf.format(p.scanned)} закупок`;
+    } else if (st.refreshing) {
+      els.progress.classList.add('on');
+      els.progressBar.style.width = '8%';
+      els.progressText.textContent = 'подключаюсь к ЕИС…';
+    } else {
+      els.progress.classList.remove('on');
+      els.progressBar.style.width = '0%';
+    }
+  }
+
+  function renderAll() {
+    renderStats();
+    renderMeta();
+    renderLive();
+    renderProgress();
+    renderList();
+    renderExtras();
+    renderAlerts();
+    const snap = S.snapshot;
+    els.subtitle.innerHTML = snap
+      ? 'открытый приём заявок · 44-ФЗ и 223-ФЗ · запрос: <b>«' + esc(snap.keyword) + '»</b>'
+      : 'открытый приём заявок · 44-ФЗ и 223-ФЗ · источник — ЕИС';
+    if (snap && !els.keyword.value && snap.keyword) els.keyword.value = snap.keyword;
+  }
+
+  function apply(data) {
+    if (!data) return;
+    if (data.snapshot) S.snapshot = data.snapshot;
+    if (data.state) S.state = data.state;
+    if (data.alerts) S.alerts = data.alerts;
+    S.lastDataAt = Date.now();
+    renderAll();
+  }
+
+  async function load() {
+    try {
+      const res = await fetch('/api/data', { cache: 'no-store' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      apply(await res.json());
+      fileWarn(false);
+    } catch (e) {
+      setLive(isFile ? 'нет связи с сервером' : 'сервер недоступен', 'err');
+      if (isFile) fileWarn(true);
+    }
+  }
+
+  function connect() {
+    try {
+      const es = new EventSource('/api/events');
+      S.es = es;
+      es.onopen = () => { S.sseOpen = true; fileWarn(false); load(); };
+      es.onerror = () => {
+        S.sseOpen = false;
+        if (isFile) {
+          fileWarn(true);
+          setLive('нет связи с сервером', 'err');
+        } else {
+          setLive('переподключаюсь…', 'warn');
+        }
+      };
+      es.addEventListener('snapshot', e => {
+        try { apply(JSON.parse(e.data)); } catch { /* игнор */ }
+      });
+      es.addEventListener('refresh-start', e => {
+        try {
+          const d = JSON.parse(e.data);
+          S.state = { ...(S.state || {}), refreshing: true, error: null, progress: null, nextRefreshAt: null };
+          renderAll();
+          toast('Запущено сканирование ЕИС: «' + d.keyword + '»');
+        } catch { /* игнор */ }
+      });
+      es.addEventListener('progress', e => {
+        try {
+          const p = JSON.parse(e.data);
+          S.state = { ...(S.state || {}), refreshing: true, progress: p, error: null };
+          renderProgress();
+          renderLive();
+        } catch { /* игнор */ }
+      });
+      es.addEventListener('refresh-error', e => {
+        try {
+          const d = JSON.parse(e.data);
+          S.state = { ...(S.state || {}), refreshing: false, error: d.message, progress: null, nextRefreshAt: d.nextRefreshAt || null };
+          renderAll();
+          toast('Ошибка обновления: ' + d.message);
+        } catch { /* игнор */ }
+      });
+      es.addEventListener('alerts', e => {
+        try { S.alerts = JSON.parse(e.data); renderAlerts(); } catch { /* игнор */ }
+      });
+    } catch { /* EventSource недоступен — работаем опросом */ }
+  }
+
+  async function doRefreshWithKeyword(keyword) {
+    try {
+      const body = keyword != null ? JSON.stringify({ keyword }) : '{}';
+      const res = await fetch('/api/refresh', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) { toast(data.error || 'Не удалось запустить обновление'); return; }
+      S.state = { ...(S.state || {}), refreshing: true, error: null, progress: null };
+      renderAll();
+      toast('Сканирую ЕИС по запросу «' + (keyword || (S.snapshot && S.snapshot.keyword) || '') + '»');
+    } catch (e) {
+      toast('Сервер недоступен: ' + e.message);
+    }
+  }
+
+  // ── уведомления в Telegram: обработчики ────────────────────────────────────
+  els.tgConnect.addEventListener('click', () => {
+    const token = (els.tgToken.value || '').trim();
+    if (!token) { toast('Вставьте токен бота'); return; }
+    alertsBusy(els.tgConnect, async () => {
+      const r = await alertsApi('/token', { token, proxy: (els.tgProxy.value || '').trim() });
+      els.tgToken.value = '';
+      toast('Бот подключён' + (r.status.bot && r.status.bot.username ? ': @' + r.status.bot.username : '')
+        + '. Теперь отправьте ему любое сообщение в Telegram.');
+    });
+  });
+  els.tgToken.addEventListener('keydown', e => { if (e.key === 'Enter') els.tgConnect.click(); });
+
+  els.tgProxySave.addEventListener('click', () => alertsBusy(els.tgProxySave, async () => {
+    const r = await alertsApi('/proxy', { proxy: (els.tgProxy.value || '').trim() });
+    toast(r.status.proxy.configured ? 'Прокси сохранён: ' + r.status.proxy.label : 'Прокси выключен, соединение напрямую');
+  }));
+  els.tgProxy.addEventListener('keydown', e => { if (e.key === 'Enter') els.tgProxySave.click(); });
+
+  els.tgFind.addEventListener('click', () => alertsBusy(els.tgFind, async () => {
+    const r = await alertsApi('/discover');
+    const list = r.candidates || [];
+    els.tgCands._list = list;
+    if (!list.length) {
+      els.tgCands.innerHTML = '';
+      toast('Telegram не показал сообщений боту — напишите ему в Telegram и нажмите «Найти мой чат» ещё раз');
+      return;
+    }
+    els.tgCands.innerHTML = list.map((c, i) =>
+      '<button class="ncand" data-i="' + i + '"><span>' + esc(c.title || 'чат') + '</span><small>'
+      + (c.kind === 'chat' ? (c.type === 'channel' ? 'канал' : 'групповой чат') : 'личный диалог')
+      + (c.username ? ' · @' + esc(c.username) : '') + '</small></button>').join('');
+    toast('Нашёл ' + list.length + ' — выберите, куда присылать');
+  }));
+
+  els.tgCands.addEventListener('click', e => {
+    const btn = e.target.closest('.ncand');
+    if (!btn) return;
+    const c = (els.tgCands._list || [])[Number(btn.dataset.i)];
+    if (!c) return;
+    alertsBusy(btn, async () => {
+      const r = await alertsApi('/bind', { kind: c.kind, id: c.id, title: c.title, username: c.username });
+      els.tgCands.innerHTML = '';
+      els.tgCands._list = [];
+      if (r.hello) toast('Готово — в Telegram пришло приветственное сообщение');
+      else if (r.warning) toast(r.warning);
+      else toast('Чат сохранён');
+      load();
+    });
+  });
+
+  els.tgTest.addEventListener('click', () => alertsBusy(els.tgTest, async () => {
+    await alertsApi('/test');
+    toast('Тестовое сообщение отправлено — проверьте Telegram');
+  }));
+
+  els.tgList.addEventListener('click', () => alertsBusy(els.tgList, async () => {
+    const r = await alertsApi('/list');
+    if (!r.count) toast('Список пуст — отправил в Telegram сообщение об этом');
+    else toast('Отправил список: ' + r.count + ' закупок' + (r.messages > 1 ? ' (сообщений: ' + r.messages + ')' : ''));
+  }));
+
+  els.tgEnabled.addEventListener('change', () => {
+    const on = els.tgEnabled.checked;
+    alertsBusy(els.tgEnabled, async () => {
+      await alertsApi('/enabled', { enabled: on });
+      toast(on ? 'Уведомления включены: новые закупки будут приходить в Telegram' : 'Уведомления выключены');
+    });
+  });
+
+  els.tgUnbind.addEventListener('click', () => {
+    if (!confirm('Отвязать чат? Уведомления выключатся, привязку можно будет сделать заново.')) return;
+    alertsBusy(els.tgUnbind, async () => {
+      await alertsApi('/unbind');
+      els.tgCands.innerHTML = '';
+      els.tgCands._list = [];
+      toast('Чат отвязан, уведомления выключены');
+    });
+  });
+
+  els.tgForget.addEventListener('click', () => {
+    if (!confirm('Забыть бота? Токен и привязка к чату удалятся с этого компьютера. Сам бот в Telegram останется.')) return;
+    alertsBusy(els.tgForget, async () => {
+      await alertsApi('/forget');
+      els.tgCands.innerHTML = '';
+      els.tgCands._list = [];
+      toast('Токен удалён с компьютера');
+    });
+  });
+
+  els.q.addEventListener('input', () => { S.q = els.q.value; renderList(); });  els.sort.addEventListener('change', () => { S.sort = els.sort.value; renderList(); });
+  els.activeOnly.addEventListener('change', () => { S.activeOnly = els.activeOnly.checked; renderList(); });
+  els.refreshBtn.addEventListener('click', () => doRefreshWithKeyword(null));
+  els.applyKeyword.addEventListener('click', () => {
+    const kw = (els.keyword.value || '').trim();
+    if (!kw) { toast('Введите запрос к ЕИС'); return; }
+    doRefreshWithKeyword(kw);
+  });
+  els.keyword.addEventListener('keydown', e => { if (e.key === 'Enter') els.applyKeyword.click(); });
+
+  // Относительное время и обратный отсчёт
+  S.tickTimer = setInterval(() => {
+    renderCountdown();
+    if (S.snapshot) { renderLive(); renderMeta(); }
+  }, 1000);
+
+  // Резервный опрос, если SSE недоступен
+  S.pollTimer = setInterval(() => { if (!S.sseOpen) load(); }, 25000);
+
+  if (isFile) {
+    fileWarn(true);
+    setLive('нет связи с сервером', 'err');
+  }
+
+  load();
+  connect();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,23 @@
+services:
+  kostroma-live:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    container_name: kostroma-live
+    restart: unless-stopped
+    # host-сеть, чтобы страница (127.0.0.1:8777) оставалась локальной:
+    # смотреть её можно через SSH-туннель, но не из интернета.
+    network_mode: host
+    environment:
+      TZ: Europe/Moscow
+      # Страница остаётся локальной: смотреть через SSH-туннель. Для внешнего
+      # доступа к странице площадки поставьте BIND: 0.0.0.0 (тогда она будет
+      # видна всем на этом порту — ставьте только вместе с firewall).
+      BIND: 127.0.0.1
+      # Если из-за границы ЕИС блокирует запросы — раскомментируйте и подставьте прокси:
+      # HTTPS_PROXY: http://user:pass@host:port
+      # HTTP_PROXY: http://user:pass@host:port
+      # NODE_USE_ENV_PROXY: "1"
+      # REFRESH_MIN: "15"
+    volumes:
+      - ../data:/app/data

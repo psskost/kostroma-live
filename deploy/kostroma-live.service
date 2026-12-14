@@ -1,0 +1,26 @@
+[Unit]
+Description=Закупки Костромы — бот и сканер ЕИС
+Documentation=https://zakupki.gov.ru/epz/order/extendedsearch/results.html
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=kostroma
+Group=kostroma
+WorkingDirectory=/opt/kostroma-live
+# Время местное: сроки подачи считаются по календарным дням, поэтому часовой
+# пояс должен совпадать с тем, в котором вы читаете сообщения.
+Environment=TZ=Europe/Moscow
+Environment=NODE_ENV=production
+# Необязательные настройки: прокси, частота сканирования. Файл создаёт install.sh.
+EnvironmentFile=-/etc/kostroma-live.env
+ExecStart=/usr/local/bin/node /opt/kostroma-live/server.mjs
+Restart=always
+RestartSec=10
+# Мягкая остановка: сервер сохраняет состояние и закрывает опрос Telegram.
+KillSignal=SIGTERM
+TimeoutStopSec=15
+
+[Install]
+WantedBy=multi-user.target

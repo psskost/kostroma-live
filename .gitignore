@@ -1,0 +1,6 @@
+data/
+dist/
+.tmp/
+.server-url.txt
+proxy.txt
+*.log
