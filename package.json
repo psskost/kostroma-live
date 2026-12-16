@@ -7,7 +7,7 @@
   "type": "module",
   "scripts": {
     "start": "node server.mjs",
-    "test": "node tests/relevance.test.mjs && node tests/topics.test.mjs && node tests/regions.test.mjs && node tests/alerts.test.mjs && node tests/commands.test.mjs && node tests/bootstrap.test.mjs && node tests/ai.test.mjs && node tests/telegram-integration.test.mjs"
+    "test": "node tests/relevance.test.mjs && node tests/topics.test.mjs && node tests/regions.test.mjs && node tests/alerts.test.mjs && node tests/commands.test.mjs && node tests/bootstrap.test.mjs && node tests/geo.test.mjs && node tests/ai.test.mjs && node tests/telegram-integration.test.mjs"
   },
   "engines": {
     "node": ">=20"

@@ -32,6 +32,11 @@ echo.
 node tests\bootstrap.test.mjs
 if errorlevel 1 goto fail
 echo.
+echo Проверяю расстояние от Костромы до места закупки (справочник, падежи, районы, запасные варианты)...
+echo.
+node tests\geo.test.mjs
+if errorlevel 1 goto fail
+echo.
 echo Проверяю ИИ-отбор DeepSeek (полный отбор, профиль, кэш, hide/recommend, Telegram; без сети)...
 echo.
 node tests\ai.test.mjs

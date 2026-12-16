@@ -766,6 +766,34 @@ await test('/status показывает, где работает сервер: 
   assert.match(text, /Сервер: kostroma-host · Europe\/Moscow · работает 2 ч 15 мин\./);
 });
 
+await test('/status оформлен по разделам: заголовки, разделители, цитата ошибки', async () => {
+  const p = await readyPoller({
+    runtime: {
+      refreshing: true,
+      error: 'ЕИС не отдал страницу (Дороги · стр. 2), последний статус 502',
+      keyword: SNAP.keyword,
+      host: 'kostroma-host',
+      tz: 'Europe/Moscow',
+      startedAt: NOW - 5 * 60_000,
+    },
+  });
+  p.store.pending.push(update(555, '/status', 613));
+  await p.bot.pollOnce({ timeout: 0 });
+  const text = p.store.sent[0].text;
+  // Не «всё кучей»: у каждого блока свой жирный заголовок с эмодзи, между
+  // блоками пустая строка, сверху и снизу — разделитель. Ошибка — цитатой.
+  assert.match(text, /^<b>📊 Состояние · Закупки трёх областей<\/b>\n/);
+  assert.match(text, /<b>🔎 Поиск<\/b>\n/);
+  assert.match(text, /<b>📦 Данные ЕИС<\/b>\n/);
+  assert.match(text, /<b>⏱ Сканирование<\/b>\n/);
+  assert.match(text, /<b>🔔 Уведомления<\/b>\n/);
+  assert.match(text, /<b>🖥 Сервер<\/b>\n/);
+  assert.match(text, /━━━━━━━━━━━━━━━\n/);
+  assert.match(text, /<blockquote>Ошибка сканирования: ЕИС не отдал страницу/);
+  assert.match(text, /<\/blockquote>\n\n<b>🔔 Уведомления<\/b>/);
+  assert.match(text, /<i>\/list · \/today · \/week · \/refresh · \/help<\/i>$/);
+});
+
 await test('formatUptime: минуты, часы, дни', () => {
   assert.equal(formatUptime(NOW - 30_000, NOW), 'меньше минуты');
   assert.equal(formatUptime(NOW - 12 * 60_000, NOW), '12 мин.');
