@@ -674,6 +674,9 @@ await test('полный режим: промпт и вход ИИ (регион
   ], cfgFull());
   assert.match(msgs[0].content, /ИИ-аналитик/);
   assert.match(msgs[0].content, /водопропускн/);
+  assert.match(msgs[0].content, /Уборка общественных территорий и контейнерных площадок/);
+  assert.match(msgs[0].content, /санитарная уборка и содержание/);
+  assert.match(msgs[0].content, /Устройство контейнерной площадки/);
   const input = JSON.parse(msgs[1].content.split('\n').find(l => l.startsWith('[')));
   assert.deepEqual(input, [
     { id: '1', object: 'Ремонт дороги', customer: 'Заказчик', region: 'Ярославская область', inKostromaCity: false, foundTopics: ['Дороги'] },
