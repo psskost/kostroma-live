@@ -48,6 +48,43 @@ function test(name, fn) {
   }
 }
 
+// Проверки скрытия ИИ не должны зависеть от ключа DeepSeek в окружении
+// разработчика: иначе режим по умолчанию (hide) меняет поведение очереди.
+async function withNoAiEnv(fn) {
+  const keys = ['DEEPSEEK_API_KEY', 'deepseek_API', 'AI_FILTER'];
+  const saved = {};
+  for (const k of keys) {
+    saved[k] = process.env[k];
+    delete process.env[k];
+  }
+  try {
+    return await fn();
+  } finally {
+    for (const k of keys) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+  }
+}
+
+// Включает режим фильтра на время проверки перехода со старого снимка.
+async function withAiHideEnv(fn) {
+  const keys = ['DEEPSEEK_API_KEY', 'deepseek_API', 'AI_FILTER'];
+  const saved = {};
+  for (const k of keys) saved[k] = process.env[k];
+  process.env.DEEPSEEK_API_KEY = 'sk-test-hide-123456';
+  delete process.env.deepseek_API;
+  process.env.AI_FILTER = 'hide';
+  try {
+    return await fn();
+  } finally {
+    for (const k of keys) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+  }
+}
+
 // Реалистичный токен: <номер бота>:<секрет>
 const TOKEN = '123456789:' + 'AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw'.slice(0, 35);
 
@@ -639,6 +676,113 @@ await test('просроченная закупка не отправляетс�
   assert.equal(r.sent, 0);
   assert.equal(h.alerts.status().queued, 0);
 });
+
+await test('скрытая ИИ закупка не уходит из старой очереди и не шлётся из снимка', () => withNoAiEnv(async () => {
+  const h = makeHarness();
+  await h.alerts.connect(TOKEN);
+  h.setSnapshot(SNAP);
+  await h.alerts.bind({ kind: 'user', id: 555, title: 'Иван' });
+  h.sends.length = 0;
+
+  // Сначала режим рекомендаций: «не наша» уходит в очередь из-за сбоя сети.
+  h.failNext(new TelegramError('нет сети', { retryable: true }));
+  const drop = {
+    num: 'D1', object: 'Не наша закупка', deadline: '24.12.2026', link: 'https://x/d1',
+    ai: { relevant: false, confidence: 0.95, reason: 'не по теме', suggested: 'drop' },
+  };
+  const recommendSnap = { ...SNAP, ai: { enabled: true, mode: 'recommend' }, items: [...SNAP.items, drop] };
+  h.setSnapshot(recommendSnap);
+  const r1 = await h.alerts.runCycle(recommendSnap);
+  assert.equal(r1.failed, 1);
+  assert.equal(h.alerts.status().queued, 1);
+  assert.match(h.sends[h.sends.length - 1].text, /ИИ: не наша/);
+
+  // Перешли на фильтр: снимок уже без скрытой закупки, но очередь осталась.
+  h.sends.length = 0;
+  h.advance(31_000);
+  const drop2 = {
+    num: 'D2', object: 'Скрытая из снимка', deadline: '25.12.2026', link: 'https://x/d2',
+    ai: { relevant: false, confidence: 0.95, reason: 'не по теме', suggested: 'drop' },
+  };
+  const hideSnap = {
+    ...SNAP,
+    matched: 2,
+    ai: { enabled: true, mode: 'hide' },
+    items: [...SNAP.items, drop2],
+    hiddenByAi: [drop, drop2],
+  };
+  h.setSnapshot(hideSnap);
+  const r2 = await h.alerts.runCycle(hideSnap);
+  assert.equal(r2.sent, 0, 'скрытая из очереди не должна отправиться');
+  assert.equal(h.sends.length, 0, 'скрытая в снимке тоже не должна попасть в Telegram');
+  assert.equal(h.alerts.status().queued, 0);
+  assert.equal(h.alerts.state.sent.D1, undefined, 'не помечаем отправленной: если ИИ вернёт закупку, она сможет прийти');
+}));
+
+await test('очередь чистится по hiddenByAi, даже если у закупки в очереди ещё нет метки ИИ', () => withNoAiEnv(async () => {
+  const h = makeHarness();
+  await h.alerts.connect(TOKEN);
+  h.setSnapshot(SNAP);
+  await h.alerts.bind({ kind: 'user', id: 555, title: 'Иван' });
+  h.sends.length = 0;
+
+  // Закупка попала в очередь, когда ИИ её ещё не оценил (лимит или ошибка API).
+  h.failNext(new TelegramError('нет сети', { retryable: true }));
+  const queued = { num: 'Q1', object: 'Без метки ИИ', deadline: '24.12.2026', link: 'https://x/q1' };
+  const recommendSnap = { ...SNAP, ai: { enabled: true, mode: 'recommend' }, items: [...SNAP.items, queued] };
+  h.setSnapshot(recommendSnap);
+  const r1 = await h.alerts.runCycle(recommendSnap);
+  assert.equal(r1.failed, 1);
+  assert.equal(h.alerts.status().queued, 1);
+  assert.equal(h.alerts.state.queue[0].item.ai, undefined);
+
+  // Новый снимок уже скрыл её: в hiddenByAi она есть, а в items — нет.
+  h.sends.length = 0;
+  h.advance(31_000);
+  const hidden = {
+    ...queued,
+    ai: { relevant: false, confidence: 0.95, reason: 'не по теме', suggested: 'drop' },
+    aiHiddenFrom: 'items',
+  };
+  const hideSnap = {
+    ...SNAP,
+    matched: 2,
+    ai: { enabled: true, mode: 'hide' },
+    items: [...SNAP.items],
+    hiddenByAi: [hidden],
+  };
+  h.setSnapshot(hideSnap);
+  const r2 = await h.alerts.runCycle(hideSnap);
+  assert.equal(r2.sent, 0, 'закупка из старой очереди не должна отправиться');
+  assert.equal(h.sends.length, 0);
+  assert.equal(h.alerts.status().queued, 0);
+  assert.equal(h.alerts.state.sent.Q1, undefined);
+}));
+
+await test('старый рекомендательный снимок: при включённом фильтре Telegram-список скрывает «не наша»', () => withAiHideEnv(async () => {
+  const h = makeHarness();
+  await h.alerts.connect(TOKEN);
+  h.setSnapshot(SNAP);
+  await h.alerts.bind({ kind: 'user', id: 555, title: 'Иван' });
+  h.sends.length = 0;
+
+  const keep = { ...SNAP.items[0], ai: { relevant: true, confidence: 0.95, reason: 'по теме', suggested: 'keep' } };
+  const drop = {
+    num: 'X1', object: 'Не наша закупка', deadline: '24.12.2026', link: 'https://x/x1',
+    ai: { relevant: false, confidence: 0.95, reason: 'не по теме', suggested: 'drop' },
+  };
+  // Снимок ещё в старом режиме рекомендаций; настройки уже hide.
+  const oldSnap = { ...SNAP, ai: { enabled: true, mode: 'recommend' }, items: [keep, drop] };
+  h.setSnapshot(oldSnap);
+  assert.deepEqual(h.alerts.visibleForTelegram(oldSnap.items, oldSnap).map(x => x.num), ['A1']);
+
+  const r = await h.alerts.sendList(oldSnap.items, { keyword: oldSnap.keyword });
+  assert.equal(r.count, 1);
+  assert.equal(h.sends.length, 1);
+  assert.match(h.sends[0].text, /Ремонт дороги/);
+  assert.doesNotMatch(h.sends[0].text, /Не наша закупка/);
+  assert.doesNotMatch(h.sends[0].text, /ИИ: не наша/);
+}));
 
 await test('сообщения не уходят пачкой: между отправками держится пауза', async () => {
   const h = makeHarness();

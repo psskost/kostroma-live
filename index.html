@@ -382,10 +382,18 @@
     <div class="skel"></div><div class="skel"></div><div class="skel"></div><div class="skel"></div>
   </main>
 
+  <details class="audit" id="hiddenBox" hidden>
+    <summary>Скрыто ИИ как не по теме<span class="audit-count" id="hiddenCount">0</span></summary>
+    <div class="audit-body">
+      <div class="audit-note">ИИ с уверенностью не ниже 85% счёл эти закупки не по теме. Они не попадают в основной список, Telegram и команды /list, /today, /week; здесь остаются для сверки, чтобы решение модели можно было проверить. Если ИИ ошибся, закупку можно вернуть, переключив AI_FILTER=recommend.</div>
+      <div id="hiddenList"></div>
+    </div>
+  </details>
+
   <details class="audit" id="reviewBox" hidden>
     <summary>Возможно по теме — проверьте<span class="audit-count" id="reviewCount">0</span></summary>
     <div class="audit-body">
-      <div class="audit-note">Признаки темы неполные: тема названа, но нет слов о работах (или наоборот). Автоматически не отсеиваем, чтобы не потерять нужное, — но в главный список не ставим. Если ИИ-проверка включена, рядом с закупкой видна и её рекомендация; пока она тоже ничего не переносит.</div>
+      <div class="audit-note">Признаки темы неполные: тема названа, но нет слов о работах (или наоборот). Автоматически не отсеиваем, чтобы не потерять нужное, — но в главный список не ставим. Если ИИ-проверка включена, рядом с закупкой видна её рекомендация. Закупки, которые ИИ уверенно счёл не нашей, скрыты из этого блока и остались в «Скрыто ИИ».</div>
       <div id="reviewList"></div>
     </div>
   </details>
@@ -405,6 +413,8 @@
         Бот в Telegram присылает отдельное сообщение о каждой новой закупке из главного списка —
         по трём областям и трём темам (дороги, благоустройство, зимнее содержание).
         Зимнее содержание ищется только по г. Кострома (дороги и территории). В сообщении видно область и тему.
+        Закупки, которые ИИ уверенно счёл не по теме, в главный список и Telegram не попадают —
+        они остаются в блоке «Скрыто ИИ» на странице.
         Токен хранится только на этом компьютере (data/telegram.json) и на страницу не возвращается.
         По закупкам, которые уже были в списке на момент настройки или смены поиска, сообщений не будет — только по новым.
       </div>
@@ -500,6 +510,7 @@
     progress: $('#progress'), progressBar: $('#progressBar'), progressText: $('#progressText'),
     errorBox: $('#errorBox'), list: $('#list'), toast: $('#toast'), fileWarn: $('#fileWarn'),
     warnBox: $('#warnBox'),
+    hiddenBox: $('#hiddenBox'), hiddenCount: $('#hiddenCount'), hiddenList: $('#hiddenList'),
     reviewBox: $('#reviewBox'), reviewCount: $('#reviewCount'), reviewList: $('#reviewList'),
     offBox: $('#offBox'), offCount: $('#offCount'), offList: $('#offList'),
     notifyBox: $('#notifyBox'), notifyState: $('#notifyState'),
@@ -609,8 +620,9 @@
     return [];
   }
 
-  // ИИ-проверка: только рекомендация. Вердикт и причина приходят с сервера в item.ai;
-  // если ИИ выключен или не ответил, этих полей просто нет.
+  // Вердикт и причина приходят с сервера в item.ai. В основном списке видны
+  // «наша» и «проверить»; «не наша» показаны только в блоке «Скрыто ИИ».
+  // Если ИИ выключен или не ответил, этих полей просто нет.
   function aiPct(ai) {
     const n = Number(ai && ai.confidence);
     return Number.isFinite(n) ? Math.round(Math.max(0, Math.min(1, n)) * 100) + '%' : '';
@@ -656,21 +668,53 @@
     const mainChecked = (main.keep || 0) + (main.check || 0) + (main.drop || 0);
     const reviewChecked = (review.keep || 0) + (review.check || 0) + (review.drop || 0);
     const details = [];
-    if (mainChecked || !ai.checked) {
-      details.push(`в основном списке наша ${main.keep || 0} · проверить ${main.check || 0} · не наша ${main.drop || 0}`);
+    let text;
+    if (ai.mode === 'hide') {
+      const visMain = (ai.visibleCounts && ai.visibleCounts.items) || {
+        keep: main.keep || 0,
+        check: main.check || 0,
+        unchecked: 0,
+      };
+      const visReview = (ai.visibleCounts && ai.visibleCounts.review) || {};
+      const keep = Number(visMain.keep) || 0;
+      const check = Number(visMain.check) || 0;
+      const unchecked = Number(visMain.unchecked) || 0;
+      const hidden = Number(ai.hiddenCounts && ai.hiddenCounts.items != null ? ai.hiddenCounts.items : (main.drop || 0)) || 0;
+      const hiddenReview = Number(ai.hiddenCounts && ai.hiddenCounts.review) || 0;
+      const rKeep = Number(visReview.keep) || 0;
+      const rCheck = Number(visReview.check) || 0;
+      const rUnchecked = Number(visReview.unchecked) || 0;
+      const rTotal = rKeep + rCheck + rUnchecked;
+      if (mainChecked || reviewChecked || hidden) {
+        details.push(`скрыто «не наша» ${hidden}`
+          + (hiddenReview ? ` (на проверке ещё ${hiddenReview})` : '')
+          + `; в основном списке ${keep + check + unchecked}: наша ${keep} · проверить ${check}`
+          + (unchecked ? ` · без оценки ${unchecked}` : ''));
+        if (rTotal) {
+          details.push(`на проверке ${rTotal}: наша ${rKeep} · проверить ${rCheck}`
+            + (rUnchecked ? ` · без оценки ${rUnchecked}` : ''));
+        }
+      }
+      text = 'ИИ-проверка (фильтр, DeepSeek): ' + (details.length ? details.join('; ') : 'оценок пока нет');
+      text += '.';
+    } else {
+      if (mainChecked || !ai.checked) {
+        details.push(`в основном списке наша ${main.keep || 0} · проверить ${main.check || 0} · не наша ${main.drop || 0}`);
+      }
+      if (reviewChecked) {
+        details.push(`на проверке наша ${review.keep || 0} · проверить ${review.check || 0} · не наша ${review.drop || 0}`);
+      }
+      text = 'ИИ-проверка (рекомендации, DeepSeek): ' + (details.length ? details.join('; ') : 'оценок пока нет');
+      text += '. Список не меняется.';
     }
-    if (reviewChecked) {
-      details.push(`на проверке наша ${review.keep || 0} · проверить ${review.check || 0} · не наша ${review.drop || 0}`);
-    }
-    let text = 'ИИ-проверка (рекомендации, DeepSeek): ' + (details.length ? details.join('; ') : 'оценок пока нет');
-    text += '. Список не меняется.';
     let html = '<span>' + esc(text) + '</span>';
     const errs = Array.isArray(ai.errors) ? ai.errors.filter(e => e && e.message) : [];
     if (errs.length) html += ' <span class="ai-err">⚠ ' + esc(errs[0].message) + '</span>';
     el.innerHTML = html;
     el.title = 'модель ' + (ai.model || '')
       + (ai.fromCache ? ' · из кэша ' + ai.fromCache : '')
-      + (ai.newChecked ? ' · новых ' + ai.newChecked : '');
+      + (ai.newChecked ? ' · новых ' + ai.newChecked : '')
+      + (ai.hidden ? ' · скрыто ИИ ' + ai.hidden : '');
   }
 
   function currentSearch() {
@@ -772,9 +816,13 @@
       return `<div class="empty"><div class="big">⌛</div>Первое сканирование ЕИС…<br><span style="font-size:13px">это занимает до минуты — страница обновится сама</span></div>`;
     }
     if (S.snapshot.matched === 0) {
+      const hidden = (S.snapshot.hiddenByAi || []).length;
       const extra = (S.snapshot.reviewed || 0) + (S.snapshot.offTopic || 0);
-      const hint = extra
-        ? `<br><span style="font-size:13px">Проверьте блоки «на проверку» и «отсеяно» ниже — там ${extra} закупок из этой выдачи.</span>`
+      const notes = [];
+      if (hidden) notes.push(`ИИ скрыл ${hidden} ${plural(hidden)} как не по теме — проверьте блок «Скрыто ИИ» ниже`);
+      if (extra) notes.push(`в блоках «на проверку» и «отсеяно» — ${extra} закупок из этой выдачи`);
+      const hint = notes.length
+        ? `<br><span style="font-size:13px">${notes.join('; ')}.</span>`
         : '<br><span style="font-size:13px">Попробуйте сменить запрос к ЕИС выше.</span>';
       return `<div class="empty"><div class="big">🔍</div>Сейчас нет закупок в Костромской, Ярославской и Ивановской областях с открытым приёмом заявок по запросу <b>«${esc(S.snapshot.keyword)}»</b>.${hint}</div>`;
     }
@@ -804,8 +852,14 @@
 
   function renderExtras() {
     const snap = S.snapshot || {};
+    const hidden = snap.hiddenByAi || [];
     const review = snap.reviewItems || [];
     const off = snap.offItems || [];
+    if (els.hiddenBox) {
+      els.hiddenBox.hidden = hidden.length === 0;
+      els.hiddenCount.textContent = hidden.length;
+      els.hiddenList.innerHTML = hidden.map(auditRow).join('');
+    }
     if (els.reviewBox) {
       els.reviewBox.hidden = review.length === 0;
       els.reviewCount.textContent = review.length;
@@ -1029,6 +1083,8 @@
     if (qn) parts.push('по ' + qn + ' запросам');
     if (snap.pages) parts.push('страниц ' + snap.pages);
     parts.push('отобрано ' + snap.matched);
+    const hidden = (snap.hiddenByAi || []).length;
+    if (hidden) parts.push('скрыто ИИ ' + hidden);
     if (snap.reviewed) parts.push('на проверку ' + snap.reviewed);
     if (snap.offTopic) parts.push('отсеяно не по теме ' + snap.offTopic);
     els.metaText.textContent = parts.join('  ·  ');

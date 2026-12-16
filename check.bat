@@ -32,7 +32,7 @@ echo.
 node tests\bootstrap.test.mjs
 if errorlevel 1 goto fail
 echo.
-echo Проверяю ИИ-проверку DeepSeek (ключ, кэш, рекомендации, Telegram; без сети)...
+echo Проверяю ИИ-проверку DeepSeek (ключ, кэш, фильтр «не наша», рекомендации, Telegram; без сети)...
 echo.
 node tests\ai.test.mjs
 if errorlevel 1 goto fail
@@ -42,7 +42,7 @@ echo.
 node tests\telegram-integration.test.mjs
 if errorlevel 1 goto fail
 echo.
-echo Все проверки пройдены: отбор по трём темам (зимнее содержание — только г. Кострома) и трём областям, ИИ-проверка, уведомления в Telegram работают как задумано.
+echo Все проверки пройдены: отбор по трём темам (зимнее содержание — только г. Кострома) и трём областям, ИИ-фильтр «не наша», уведомления в Telegram работают как задумано.
 pause
 exit /b 0
 

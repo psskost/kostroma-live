@@ -535,7 +535,7 @@ function start(port, attempt = 0) {
     console.log(`  node ${process.version} · ${process.platform}/${process.arch} · часовой пояс ${TZ_NAME}`);
     const aiCfg = aiConfig();
     if (aiCfg.enabled) {
-      console.log(`  ИИ-проверка: рекомендации, модель ${aiCfg.model} — ключ найден`
+      console.log(`  ИИ-проверка: ${aiCfg.mode === 'hide' ? 'фильтр «не наша»' : 'рекомендации'}, модель ${aiCfg.model} — ключ найден`
         + (aiCfg.keyName === 'deepseek_API' ? ' (переменная deepseek_API)' : ''));
     } else {
       console.log(`  ИИ-проверка: выключена — ${aiCfg.reason}`);

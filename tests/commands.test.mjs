@@ -133,6 +133,14 @@ function makePoller({
       });
       return { message_id: store.sent.length };
     },
+    // Как настоящий Alerts: в режиме hide не отдаём в Telegram скрытые ИИ.
+    visibleForTelegram(items, snap) {
+      const list = (Array.isArray(items) ? items : []).filter(it => it && it.num);
+      const hide = !!(snap && snap.ai && snap.ai.mode === 'hide');
+      if (!hide) return list;
+      const hidden = new Set(((snap && snap.hiddenByAi) || []).map(x => String(x && x.num)));
+      return list.filter(it => !(it.ai && it.ai.suggested === 'drop') && !hidden.has(String(it.num)));
+    },
     async bind({ kind, id, title, username } = {}) {
       this.config.target = {
         kind: kind === 'chat' ? 'chat' : 'user',
@@ -773,6 +781,40 @@ await test('/status не врёт, когда сканирование идёт 
   await p.bot.pollOnce({ timeout: 0 });
   assert.match(p.store.sent[0].text, /идёт сканирование ЕИС/);
   assert.doesNotMatch(p.store.sent[0].text, /Следующее сканирование/);
+});
+
+await test('/list, /today и /refresh не показывают скрытых ИИ закупок', async () => {
+  const hidden = {
+    num: 'H1', object: 'Скрытая ИИ закупка', deadline: '14.12.2026', link: 'https://x/h1', price: 500,
+    region: 'kostroma', regionTitle: 'Костромская область',
+    ai: { relevant: false, confidence: 0.95, reason: 'не по теме', suggested: 'drop' },
+    aiHiddenFrom: 'items',
+  };
+  const snap = {
+    ...SNAP,
+    matched: 4,
+    ai: { enabled: true, mode: 'hide' },
+    items: [...SNAP.items, hidden],
+    hiddenByAi: [hidden],
+  };
+  const p = await readyPoller({ snapshot: snap, refresh: async () => ({ ok: true }) });
+
+  p.store.pending.push(update(555, '/list', 1001));
+  await p.bot.pollOnce({ timeout: 0 });
+  let text = p.store.sent.at(-1).text;
+  assert.match(text, /Ремонт дороги/);
+  assert.doesNotMatch(text, /Скрытая ИИ закупка/);
+
+  p.store.pending.push(update(555, '/today', 1002));
+  await p.bot.pollOnce({ timeout: 0 });
+  text = p.store.sent.at(-1).text;
+  assert.doesNotMatch(text, /Скрытая ИИ закупка/);
+
+  p.store.pending.push(update(555, '/refresh', 1003));
+  await p.bot.pollOnce({ timeout: 0 });
+  text = p.store.sent.at(-1).text;
+  assert.match(text, /Закупки сейчас/);
+  assert.doesNotMatch(text, /Скрытая ИИ закупка/);
 });
 
 await test('/refresh сканирует и присылает свежий список', async () => {
