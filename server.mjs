@@ -534,11 +534,15 @@ function start(port, attempt = 0) {
     if (PROXY) console.log(`  запросы к ЕИС идут через прокси: ${PROXY}`);
     console.log(`  node ${process.version} · ${process.platform}/${process.arch} · часовой пояс ${TZ_NAME}`);
     const aiCfg = aiConfig();
+    const aiLabel = aiCfg.mode === 'full' ? 'ИИ-отбор' : 'ИИ-проверка';
     if (aiCfg.enabled) {
-      console.log(`  ИИ-проверка: ${aiCfg.mode === 'hide' ? 'фильтр «не наша»' : 'рекомендации'}, модель ${aiCfg.model} — ключ найден`
+      const modeText = aiCfg.mode === 'full'
+        ? 'все кандидаты, правила не решают'
+        : (aiCfg.mode === 'hide' ? 'фильтр «не наша»' : 'рекомендации');
+      console.log(`  ${aiLabel}: ${modeText}, модель ${aiCfg.model} — ключ найден`
         + (aiCfg.keyName === 'deepseek_API' ? ' (переменная deepseek_API)' : ''));
     } else {
-      console.log(`  ИИ-проверка: выключена — ${aiCfg.reason}`);
+      console.log(`  ${aiLabel}: выключен — ${aiCfg.reason}`);
     }
     const dataOk = canWriteData();
     console.log(`  данные: ${DATA_DIR}` + (dataOk ? '' : ' — каталог только для чтения: состояние не сохранится'));

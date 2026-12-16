@@ -3,8 +3,10 @@
 import assert from 'node:assert/strict';
 import {
   aiConfig, suggestedFrom, parseAiResults, buildAiMessages, runAiRecommendations,
-  AI_PROMPT_VERSION, AI_CACHE_FILE,
+  AI_PROMPT_VERSION, AI_FULL_PROMPT_VERSION, AI_CACHE_FILE,
 } from '../lib/ai.mjs';
+import { adjustFullAiResult, finalizeFullSelectionItem } from '../lib/full-selection.mjs';
+import { collectFullAiCandidates, runFullSelection } from '../lib/refresh.mjs';
 import { buildPurchaseMessage, buildListMessages, buildStatusMessage } from '../lib/notify.mjs';
 
 let passed = 0;
@@ -25,12 +27,18 @@ const NOW = Date.UTC(2026, 11, 16, 12, 0, 0);
 const KEY = 'sk-test-key-123456';
 const API_KEY = aiConfig({ DEEPSEEK_API_KEY: KEY });
 
+// Большинство старых проверок описывают прежний режим hide; новые проверки
+// полного отбора используют cfgFull().
 function cfg(extra = {}) {
-  return aiConfig({ DEEPSEEK_API_KEY: KEY, ...extra });
+  return aiConfig({ DEEPSEEK_API_KEY: KEY, AI_FILTER: 'hide', ...extra });
 }
 
 function cfgRecommend(extra = {}) {
   return cfg({ AI_FILTER: 'recommend', ...extra });
+}
+
+function cfgFull(extra = {}) {
+  return aiConfig({ DEEPSEEK_API_KEY: KEY, AI_FILTER: 'full', ...extra });
 }
 
 function cacheStore(initial = null) {
@@ -101,22 +109,24 @@ const REVIEW = [
 ];
 
 await test('конфигурация: ключ, запасное имя, режим, выключатель и ограничения', () => {
+  // По умолчанию (ключ задан, AI_FILTER не задан) работает полный ИИ-отбор.
   const off = aiConfig({});
   assert.equal(off.enabled, false);
   assert.match(off.reason, /DEEPSEEK_API_KEY/);
-  assert.equal(off.mode, 'hide');
-  assert.equal(off.modeLabel, 'фильтр');
+  assert.equal(off.mode, 'full');
+  assert.equal(off.modeLabel, 'ИИ-отбор');
 
   const fallback = aiConfig({ deepseek_API: ' ' + KEY + ' ' });
   assert.equal(fallback.enabled, true);
   assert.equal(fallback.apiKey, KEY);
   assert.equal(fallback.keyName, 'deepseek_API');
-  assert.equal(fallback.mode, 'hide');
-  assert.equal(fallback.modeLabel, 'фильтр');
+  assert.equal(fallback.mode, 'full');
+  assert.equal(fallback.modeLabel, 'ИИ-отбор');
   assert.equal(fallback.model, 'deepseek-flash');
   assert.equal(fallback.baseUrl, 'https://api.deepseek.com');
 
-  // Явный старый режим остаётся доступен для отката.
+  // Явный старый режим и полный режим — оба доступны; старые имена on/filter
+  // по-прежнему означают прежний фильтр поверх правил (откат).
   const recommend = cfgRecommend();
   assert.equal(recommend.enabled, true);
   assert.equal(recommend.mode, 'recommend');
@@ -126,6 +136,10 @@ await test('конфигурация: ключ, запасное имя, реж�
   assert.equal(cfg({ AI_FILTER: 'filter' }).mode, 'hide');
   assert.equal(cfg({ AI_FILTER: 'on' }).mode, 'hide');
   assert.equal(cfg({ AI_FILTER: 'recommend' }).mode, 'recommend');
+  assert.equal(cfgFull().mode, 'full');
+  assert.equal(cfgFull().modeLabel, 'ИИ-отбор');
+  assert.equal(cfg({ AI_FILTER: 'select' }).mode, 'full');
+  assert.equal(cfg({ AI_FILTER: 'полный отбор' }).mode, 'full');
 
   const disabled = aiConfig({ DEEPSEEK_API_KEY: KEY, AI_FILTER: 'off' });
   assert.equal(disabled.enabled, false);
@@ -646,8 +660,340 @@ await test('Telegram: /status в режиме фильтра показывае�
   assert.match(text, /ИИ: ошибка — ошибка API/);
 });
 
+await test('полный режим: промпт и вход ИИ (регион, Кострома, поисковые темы; без цены и ссылки)', () => {
+  const msgs = buildAiMessages([
+    {
+      id: '1', object: 'Ремонт дороги', customer: 'Заказчик',
+      regionTitle: 'Ярославская область', cityConfirmed: false, sourceTopicTitles: ['Дороги'],
+      price: 123, link: 'https://x/secret',
+    },
+    {
+      id: '2', object: 'Расчистка снега', customer: 'Заказчик 2',
+      regionTitle: 'Костромская область', cityConfirmed: true, sourceTopicTitles: ['Зимнее содержание'],
+    },
+  ], cfgFull());
+  assert.match(msgs[0].content, /ИИ-аналитик/);
+  assert.match(msgs[0].content, /водопропускн/);
+  const input = JSON.parse(msgs[1].content.split('\n').find(l => l.startsWith('[')));
+  assert.deepEqual(input, [
+    { id: '1', object: 'Ремонт дороги', customer: 'Заказчик', region: 'Ярославская область', inKostromaCity: false, foundTopics: ['Дороги'] },
+    { id: '2', object: 'Расчистка снега', customer: 'Заказчик 2', region: 'Костромская область', inKostromaCity: true, foundTopics: ['Зимнее содержание'] },
+  ]);
+  assert.ok(!JSON.stringify(msgs).includes('price'));
+  assert.ok(!JSON.stringify(msgs).includes('https://x/secret'));
+  assert.ok(!JSON.stringify(msgs).includes(KEY));
+  assert.match(AI_FULL_PROMPT_VERSION, /^full-[0-9a-f]{10}$/);
+  assert.notEqual(AI_FULL_PROMPT_VERSION, AI_PROMPT_VERSION);
+});
+
+await test('разбор ответа: темы берутся только из известных, отсутствие topics не ломает старый разбор', () => {
+  const content = JSON.stringify({
+    results: [
+      { id: '1', relevant: true, confidence: 0.9, topics: ['winter', 'roads', 'bad', 'roads'], reason: 'x' },
+      { id: '2', relevant: false, confidence: 0.9, reason: 'y' },
+      { id: '3', relevant: true, confidence: 0.5, topics: [], reason: 'z' },
+    ],
+  });
+  const m = parseAiResults(content, ['1', '2', '3']);
+  assert.deepEqual(m.get('1').topics, ['roads', 'winter']);
+  assert.equal('topics' in m.get('2'), false);
+  assert.deepEqual(m.get('3').topics, []);
+});
+
+await test('режим full: ИИ сам отбирает; «не наша» скрыта, «проверить» в списке, темы и режим сохранены', async () => {
+  const makeItems = () => [
+    {
+      num: 'F1', object: 'Ремонт дороги', customer: 'З1', region: 'yaroslavl', regionTitle: 'Ярославская область',
+      topics: ['roads'], sourceTopics: ['roads'], sourceTopicTitles: ['Дороги'], cityConfirmed: false,
+    },
+    {
+      num: 'F2', object: 'Уборка помещений', customer: 'З2', region: 'kostroma', regionTitle: 'Костромская область',
+      topics: ['improvement'], sourceTopics: ['improvement'], sourceTopicTitles: ['Благоустройство'], cityConfirmed: true,
+    },
+    {
+      num: 'F3', object: 'Спорный объект', customer: 'З3', region: 'ivanovo', regionTitle: 'Ивановская область',
+      topics: ['roads'], sourceTopics: ['roads'], sourceTopicTitles: ['Дороги'], cityConfirmed: false,
+    },
+  ];
+  const items = makeItems();
+  const cache = cacheStore();
+  const logs = [];
+  const fetchImpl = fakeFetch(({ items: batch }) => okResults(batch.map(it => {
+    if (/Уборка/.test(it.object)) return { id: it.id, relevant: false, confidence: 0.95, topics: [], reason: 'уборка помещений' };
+    if (/Спорн/.test(it.object)) return { id: it.id, relevant: true, confidence: 0.6, topics: ['roads'], reason: 'нужно проверить' };
+    return { id: it.id, relevant: true, confidence: 0.95, topics: ['roads'], reason: 'ремонт дороги' };
+  })));
+  const r = await runAiRecommendations({
+    items,
+    config: cfgFull({ AI_BATCH_SIZE: '2' }),
+    adjust: adjustFullAiResult,
+    fetchImpl,
+    loadCache: cache.load,
+    saveCache: cache.save,
+    now: () => NOW,
+    log: m => logs.push(m),
+  });
+  assert.equal(fetchImpl.calls.length, 2);
+  assert.equal(r.summary.mode, 'full');
+  assert.equal(r.summary.modeLabel, 'ИИ-отбор');
+  assert.equal(r.summary.checked, 3);
+  assert.deepEqual(r.items.map(x => x.num), ['F1', 'F3']);
+  assert.deepEqual(r.hiddenItems.map(x => x.num), ['F2']);
+  assert.equal(r.pendingItems.length, 0);
+  assert.equal(r.items[0].ai.suggested, 'keep');
+  assert.equal(r.items[0].ai.mode, 'full');
+  assert.deepEqual(r.items[0].ai.topics, ['roads']);
+  assert.equal(r.items[1].ai.suggested, 'check');
+  assert.equal(r.hiddenItems[0].ai.suggested, 'drop');
+  assert.deepEqual(r.hiddenItems[0].ai.topics, []);
+  assert.deepEqual(r.summary.counts.items, { keep: 1, check: 1, drop: 1, unchecked: 0 });
+  assert.deepEqual(r.summary.visibleCounts.items, { keep: 1, check: 1, drop: 0, unchecked: 0 });
+  assert.deepEqual(r.summary.hiddenCounts, { items: 1, review: 0 });
+  assert.equal(r.summary.hidden, 1);
+  assert.equal(r.summary.pending, 0);
+  assert.match(logs.join('\n'), /ИИ-отбор: проверено 3 из 3/);
+  assert.equal(cache.value.entries.F1.promptVersion, AI_FULL_PROMPT_VERSION);
+  assert.deepEqual(cache.value.entries.F1.topics, ['roads']);
+});
+
+await test('режим full: неоценённые из-за лимита уходят в pendingItems, а не в основной список', async () => {
+  const items = [
+    { num: 'L1', object: 'Ремонт дороги 1', customer: 'З1', region: 'kostroma', regionTitle: 'Костромская область', sourceTopics: ['roads'], cityConfirmed: true },
+    { num: 'L2', object: 'Ремонт дороги 2', customer: 'З2', region: 'kostroma', regionTitle: 'Костромская область', sourceTopics: ['roads'], cityConfirmed: true },
+  ];
+  const fetchImpl = fakeFetch(({ items: batch }) => okResults(batch.map(it => ({
+    id: it.id, relevant: true, confidence: 0.95, topics: ['roads'], reason: 'ремонт дороги',
+  }))));
+  const r = await runAiRecommendations({
+    items,
+    config: cfgFull({ AI_MAX_PER_CYCLE: '1' }),
+    adjust: adjustFullAiResult,
+    fetchImpl,
+    loadCache: () => null,
+    saveCache: () => {},
+    now: () => NOW,
+  });
+  assert.deepEqual(r.items.map(x => x.num), ['L1']);
+  assert.deepEqual(r.pendingItems.map(x => x.num), ['L2']);
+  assert.equal(r.hiddenItems.length, 0);
+  assert.equal(r.summary.pending, 1);
+  assert.deepEqual(r.summary.visibleCounts.items, { keep: 1, check: 0, drop: 0, unchecked: 0 });
+  assert.equal(items[1].ai, undefined);
+});
+
+await test('режим full: при ошибке ключа ничего не скрывается и не выдаётся за отобранное', async () => {
+  const items = [{ num: 'E9', object: 'Ремонт дороги', customer: 'З', region: 'kostroma', regionTitle: 'Костромская область', sourceTopics: ['roads'], cityConfirmed: true }];
+  const fetchImpl = fakeFetch(() => httpError(401, '{"error":"invalid key sk-super-secret-123456"}'));
+  const r = await runAiRecommendations({
+    items,
+    config: cfgFull(),
+    adjust: adjustFullAiResult,
+    fetchImpl,
+    loadCache: () => null,
+    saveCache: () => {},
+    now: () => NOW,
+    retryDelayMs: 0,
+  });
+  assert.equal(r.summary.checked, 0);
+  assert.equal(r.summary.errors.length, 1);
+  assert.equal(r.items.length, 0, 'без вердикта ИИ закупка не попадает в основной список');
+  assert.equal(r.pendingItems.length, 1);
+  assert.equal(r.hiddenItems.length, 0);
+  assert.ok(!r.summary.errors[0].message.includes('sk-super-secret-123456'));
+});
+
+await test('полный отбор: кандидаты без правил, срок/регион/зимний город — объективно', async () => {
+  const base = {
+    law: '44-ФЗ', stage: 'Подача заявок', price: 1000, placed: '01.12.2026',
+    updated: '01.12.2026', link: 'https://x/1',
+  };
+  const mk = rec => [rec.num, { rec, topics: new Set(rec.found) }];
+  const records = new Map([
+    mk({ ...base, num: 'R1', object: 'Уборка помещений', customer: 'Департамент конкурсов и аукционов Ивановской области', orgCode: '01332000017', deadline: '31.12.2027', found: ['improvement'] }),
+    mk({ ...base, num: 'R2', object: 'Ремонт дороги', customer: 'Заказчик', orgCode: '01332000017', deadline: '01.01.2020', found: ['roads'] }),
+    mk({ ...base, num: 'R3', object: 'Уборка снега', customer: 'Администрация Ярославского муниципального района', orgCode: '01712000019', deadline: '31.12.2027', found: ['winter'] }),
+    mk({ ...base, num: 'R4', object: 'Расчистка снега на территории городского округа город Кострома', customer: 'Администрация города Костромы', orgCode: '08412000007', deadline: '31.12.2027', found: ['winter'] }),
+    mk({ ...base, num: 'R5', object: 'Содержание автомобильных дорог в зимний период', customer: 'Министерство конкурентной политики Ярославской области', orgCode: '01712000019', deadline: '31.12.2027', found: ['roads', 'winter'] }),
+    mk({ ...base, num: 'R6', object: 'Благоустройство', customer: 'Администрация города Москвы', orgCode: '03732000188', deadline: '31.12.2027', found: ['improvement'] }),
+    mk({ ...base, num: 'R7', object: 'Содержание автомобильных дорог местного значения', customer: 'Администрация Ярославского муниципального района', orgCode: '01712000019', deadline: '31.12.2027', found: ['winter'] }),
+  ]);
+  const r = await collectFullAiCandidates({
+    records, session: null, cache: {}, budget: { left: 0 }, cityBudget: { left: 0 }, onCard: null,
+  });
+  assert.deepEqual(r.candidates.map(x => x.num), ['R1', 'R4', 'R5', 'R7'], 'правила больше не отсеивают R1, зимний город и срок соблюдены; дорожное содержание из зимнего запроса не теряется');
+  assert.deepEqual(r.candidates[0].topics, ['improvement']);
+  assert.equal(r.candidates[0].region, 'ivanovo');
+  assert.equal(r.candidates[0].regionVerified, true);
+  assert.equal(r.candidates[0].cityConfirmed, false);
+  assert.deepEqual(r.candidates[1].sourceTopics, ['winter']);
+  assert.equal(r.candidates[1].cityConfirmed, true);
+  assert.deepEqual(r.candidates[2].sourceTopics, ['roads', 'winter']);
+  assert.equal(r.candidates[2].cityConfirmed, false);
+  assert.deepEqual(r.candidates[3].sourceTopics, ['winter']);
+  assert.equal(r.candidates[3].cityConfirmed, false);
+  assert.equal(r.expired, 1);
+  assert.equal(r.others, 1);
+  assert.equal(r.winterOutOfCity, 1);
+});
+
+await test('runFullSelection: правила не отсеивают, ИИ решает, зимний город и чистка полей работают', async () => {
+  const base = {
+    law: '44-ФЗ', stage: 'Подача заявок', price: 1000, placed: '01.12.2026',
+    updated: '01.12.2026', link: 'https://x/1',
+  };
+  const mk = rec => [rec.num, { rec, topics: new Set(rec.found) }];
+  const records = new Map([
+    mk({ ...base, num: 'S1', object: 'Ремонт автомобильной дороги', customer: 'Департамент конкурсов и аукционов Ивановской области', orgCode: '01332000017', deadline: '31.12.2027', found: ['roads'] }),
+    mk({ ...base, num: 'S2', object: 'Ремонт тепловых сетей', customer: 'Администрация города Костромы', orgCode: '08412000007', deadline: '31.12.2027', found: ['improvement'] }),
+    mk({ ...base, num: 'S3', object: 'Уборка снега', customer: 'Администрация Ярославского муниципального района', orgCode: '01712000019', deadline: '31.12.2027', found: ['winter'] }),
+  ]);
+  const logs = [];
+  const aiRunner = async ({ items, config, adjust, log }) => runAiRecommendations({
+    items, config, adjust, log,
+    fetchImpl: fakeFetch(({ items: batch }) => okResults(batch.map(it => (
+      /тепловых сетей/.test(it.object)
+        ? { id: it.id, relevant: false, confidence: 0.95, topics: [], reason: 'инженерные сети' }
+        : { id: it.id, relevant: true, confidence: 0.95, topics: ['roads'], reason: 'ремонт дороги' }
+    )))),
+    loadCache: () => null,
+    saveCache: () => {},
+    now: () => NOW,
+  });
+  const full = await runFullSelection({
+    records, plan: { mode: 'topics' }, session: null, cache: {},
+    budget: { left: 0 }, cityBudget: { left: 0 }, onCard: null,
+    aiCfg: cfgFull({ AI_BATCH_SIZE: '2' }), log: m => logs.push(m), aiRunner,
+  });
+  assert.deepEqual(full.items.map(x => x.num), ['S1']);
+  assert.deepEqual(full.hiddenByAi.map(x => x.num), ['S2']);
+  assert.equal(full.reviewItems.length, 0);
+  assert.equal(full.items[0].ai.mode, 'full');
+  assert.deepEqual(full.items[0].topics, ['roads']);
+  assert.deepEqual(full.items[0].topicTitles, ['Дороги']);
+  assert.equal('sourceTopics' in full.items[0], false);
+  assert.equal('cityConfirmed' in full.items[0], false);
+  assert.equal(full.hiddenByAi[0].ai.suggested, 'drop');
+  assert.equal(full.winterOutOfCity, 1);
+  assert.equal(full.ai.candidates, 2);
+  assert.equal(full.ai.checked, 2);
+  assert.match(logs.join('\n'), /ИИ-отбор: просмотрено 3, кандидатов .* — 2/);
+});
+
+await test('runFullSelection: полная ошибка ИИ поднимается наверх, а не выдаётся пустым списком', async () => {
+  const records = new Map([
+    ['E1', {
+      rec: {
+        num: 'E1', law: '44-ФЗ', stage: 'Подача заявок', object: 'Ремонт дороги', customer: 'Заказчик',
+        orgCode: '01332000017', price: 1, placed: '01.12.2026', updated: '01.12.2026',
+        deadline: '31.12.2027', link: 'https://x/e1',
+      },
+      topics: new Set(['roads']),
+    }],
+  ]);
+  const aiRunner = async ({ items, config, adjust, log }) => runAiRecommendations({
+    items, config, adjust, log,
+    fetchImpl: fakeFetch(() => httpError(401, 'bad key')),
+    loadCache: () => null,
+    saveCache: () => {},
+    now: () => NOW,
+    retryDelayMs: 0,
+  });
+  await assert.rejects(
+    () => runFullSelection({
+      records, plan: { mode: 'topics' }, session: null, cache: {},
+      budget: { left: 0 }, cityBudget: { left: 0 }, onCard: null,
+      aiCfg: cfgFull(), log: () => {}, aiRunner,
+    }),
+    /ИИ-отбор не выполнен: .*401/,
+  );
+});
+
+await test('полный отбор: зимнее содержание только в Костроме, темы и fallback', () => {
+  const outside = adjustFullAiResult(
+    { sourceTopics: ['winter'], cityConfirmed: false },
+    { relevant: true, confidence: 0.95, topics: ['winter'], reason: 'зимнее содержание' },
+  );
+  assert.equal(outside.relevant, false);
+  assert.ok(outside.confidence >= 0.9);
+  assert.match(outside.reason, /только г\. Кострома/);
+  assert.deepEqual(outside.topics, []);
+
+  const city = adjustFullAiResult(
+    { sourceTopics: ['winter'], cityConfirmed: true },
+    { relevant: true, confidence: 0.95, topics: ['winter'], reason: 'зимнее содержание' },
+  );
+  assert.equal(city.relevant, true);
+  assert.deepEqual(city.topics, ['winter']);
+
+  const fallback = adjustFullAiResult(
+    { sourceTopics: ['roads'], cityConfirmed: false },
+    { relevant: true, confidence: 0.9, topics: undefined, reason: 'ремонт дороги' },
+  );
+  assert.equal(fallback.relevant, true);
+  assert.deepEqual(fallback.topics, ['roads']);
+
+  const noTopic = adjustFullAiResult(
+    { sourceTopics: [], cityConfirmed: false },
+    { relevant: true, confidence: 0.95, topics: [], reason: '' },
+  );
+  assert.equal(noTopic.relevant, true);
+  assert.ok(noTopic.confidence <= 0.6, 'без темы — только «проверить»');
+  assert.match(noTopic.reason, /не указал тему/);
+
+  const notOurs = adjustFullAiResult(
+    { sourceTopics: ['roads'], cityConfirmed: false },
+    { relevant: false, confidence: 0.9, topics: ['roads'], reason: 'не наша' },
+  );
+  assert.deepEqual(notOurs.topics, []);
+
+  const final = finalizeFullSelectionItem({
+    object: 'Зимнее содержание', ai: { topics: ['winter'] }, sourceTopics: ['winter'],
+    sourceTopicTitles: ['Зимнее содержание'], cityConfirmed: true, cityVia: 'card',
+  });
+  assert.equal(final.cityTitle, 'г. Кострома');
+  assert.deepEqual(final.topicTitles, ['Зимнее содержание']);
+  assert.equal('cityConfirmed' in final, false);
+  assert.equal('sourceTopics' in final, false);
+});
+
+await test('Telegram в полном режиме показывает вердикт и причину ИИ и для «наша»', () => {
+  const now = new Date(2026, 11, 16, 10, 0, 0).getTime();
+  const base = {
+    num: 'T9', object: 'Ремонт автомобильной дороги', customer: 'Заказчик',
+    price: 1_000_000, deadline: '20.12.2026', link: 'https://x/t9',
+    region: 'kostroma', regionTitle: 'Костромская область', topics: ['roads'], topicTitles: ['Дороги'],
+  };
+  const keep = { ...base, ai: { relevant: true, confidence: 0.95, reason: 'ремонт дороги', suggested: 'keep', mode: 'full' } };
+  assert.match(buildPurchaseMessage(keep, { now }).text, /ИИ: наша \(95%\) — ремонт дороги/);
+  assert.doesNotMatch(buildPurchaseMessage({ ...base, ai: { ...keep.ai, mode: undefined } }, { now }).text, /ИИ:/);
+
+  const search = { mode: 'topics', topics: ['roads', 'improvement', 'winter'] };
+  const snapshot = {
+    keyword: 'Дороги, Благоустройство, Зимнее содержание',
+    search, items: [keep, base], matched: 2, scanned: 40,
+    counts: { regions: { kostroma: 2, yaroslavl: 0, ivanovo: 0 } },
+    updatedAtLocal: '16.12.2026 09:59',
+    ai: {
+      enabled: true, mode: 'full', checked: 3, candidates: 3, pending: 0, hidden: 1,
+      counts: { items: { keep: 1, check: 1, drop: 1, unchecked: 0 }, review: { keep: 0, check: 0, drop: 0, unchecked: 0 } },
+      visibleCounts: { items: { keep: 1, check: 1, drop: 0, unchecked: 0 }, review: { keep: 0, check: 0, drop: 0, unchecked: 0 } },
+      hiddenCounts: { items: 1, review: 0 },
+      errors: [],
+    },
+  };
+  const text = buildStatusMessage({
+    keyword: snapshot.keyword, snapshot,
+    runtime: { refreshing: false, nextRefreshAt: now + 600_000, startedAt: now - 600_000, error: null, search },
+    now,
+  }).text;
+  assert.match(text, /В списке: 2 закупки/);
+  assert.match(text, /ИИ-отбор \(DeepSeek\): проверено 3 из 3 — наша 1 · проверить 1 · не наша 1; в списке 2\./);
+  assert.match(text, /Скрытые «не наша» — в блоке «Скрыто ИИ» на странице\./);
+});
+
 await test('версия промпта и имя файла кэша заданы', () => {
   assert.match(AI_PROMPT_VERSION, /^recommend-[0-9a-f]{10}$/);
+  assert.match(AI_FULL_PROMPT_VERSION, /^full-[0-9a-f]{10}$/);
   assert.equal(AI_CACHE_FILE, 'ai-cache.json');
   assert.equal(API_KEY.enabled, true);
 });
@@ -656,4 +1002,4 @@ if (failed) {
   console.log(`\nПРОВАЛЕНО: ${failed} из ${passed + failed}`);
   process.exit(1);
 }
-console.log(`\nOK: ${passed} проверок ИИ-проверки (ключ, режимы, кэш, Telegram)`);
+console.log(`\nOK: ${passed} проверок ИИ-отбора (ключ, режимы, промпт, кандидаты, кэш, Telegram)`);

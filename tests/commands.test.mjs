@@ -133,10 +133,10 @@ function makePoller({
       });
       return { message_id: store.sent.length };
     },
-    // Как настоящий Alerts: в режиме hide не отдаём в Telegram скрытые ИИ.
+    // Как настоящий Alerts: в режимах hide и full не отдаём в Telegram скрытые ИИ.
     visibleForTelegram(items, snap) {
       const list = (Array.isArray(items) ? items : []).filter(it => it && it.num);
-      const hide = !!(snap && snap.ai && snap.ai.mode === 'hide');
+      const hide = !!(snap && snap.ai && (snap.ai.mode === 'hide' || snap.ai.mode === 'full'));
       if (!hide) return list;
       const hidden = new Set(((snap && snap.hiddenByAi) || []).map(x => String(x && x.num)));
       return list.filter(it => !(it.ai && it.ai.suggested === 'drop') && !hidden.has(String(it.num)));
@@ -815,6 +815,45 @@ await test('/list, /today и /refresh не показывают скрытых �
   text = p.store.sent.at(-1).text;
   assert.match(text, /Закупки сейчас/);
   assert.doesNotMatch(text, /Скрытая ИИ закупка/);
+});
+
+await test('/list и /status в полном ИИ-отборе скрывают «не наша» и показывают вердикт ИИ', async () => {
+  const keep = {
+    ...SNAP.items[0],
+    ai: { relevant: true, confidence: 0.95, reason: 'ремонт дороги', suggested: 'keep', mode: 'full' },
+  };
+  const drop = {
+    num: 'FH1', object: 'Скрытая полным отбором', deadline: '14.12.2026', link: 'https://x/fh1', price: 500,
+    region: 'kostroma', regionTitle: 'Костромская область',
+    ai: { relevant: false, confidence: 0.95, reason: 'не наш профиль', suggested: 'drop', mode: 'full' },
+    aiHiddenFrom: 'items',
+  };
+  const snap = {
+    ...SNAP,
+    matched: 1,
+    ai: {
+      enabled: true, mode: 'full', checked: 5, candidates: 5, pending: 0, hidden: 1,
+      counts: { items: { keep: 2, check: 2, drop: 1, unchecked: 0 }, review: { keep: 0, check: 0, drop: 0, unchecked: 0 } },
+      visibleCounts: { items: { keep: 2, check: 2, drop: 0, unchecked: 0 }, review: { keep: 0, check: 0, drop: 0, unchecked: 0 } },
+      hiddenCounts: { items: 1, review: 0 },
+      errors: [],
+    },
+    items: [keep, drop],
+    hiddenByAi: [drop],
+  };
+  const p = await readyPoller({ snapshot: snap });
+  p.store.pending.push(update(555, '/list', 1004));
+  await p.bot.pollOnce({ timeout: 0 });
+  let text = p.store.sent.at(-1).text;
+  assert.match(text, /Ремонт дороги/);
+  assert.match(text, /ИИ: наша \(95%\) — ремонт дороги/);
+  assert.doesNotMatch(text, /Скрытая полным отбором/);
+
+  p.store.pending.push(update(555, '/status', 1005));
+  await p.bot.pollOnce({ timeout: 0 });
+  text = p.store.sent.at(-1).text;
+  assert.match(text, /ИИ-отбор \(DeepSeek\): проверено 5 из 5 — наша 2 · проверить 2 · не наша 1; в списке 4\./);
+  assert.match(text, /Скрытые «не наша» — в блоке «Скрыто ИИ» на странице\./);
 });
 
 await test('/refresh сканирует и присылает свежий список', async () => {

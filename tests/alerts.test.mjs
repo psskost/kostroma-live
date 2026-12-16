@@ -719,6 +719,37 @@ await test('скрытая ИИ закупка не уходит из старо
   assert.equal(h.alerts.state.sent.D1, undefined, 'не помечаем отправленной: если ИИ вернёт закупку, она сможет прийти');
 }));
 
+await test('полный ИИ-отбор: скрытые не уходят в Telegram, а «наша» приходит с причиной ИИ', () => withNoAiEnv(async () => {
+  const h = makeHarness();
+  await h.alerts.connect(TOKEN);
+  h.setSnapshot(SNAP);
+  await h.alerts.bind({ kind: 'user', id: 555, title: 'Иван' });
+  h.sends.length = 0;
+
+  const keep = {
+    num: 'N1', object: 'Новая автомобильная дорога', deadline: '24.12.2026', link: 'https://x/n1',
+    ai: { relevant: true, confidence: 0.95, reason: 'ремонт дороги', suggested: 'keep', mode: 'full' },
+  };
+  const drop = {
+    num: 'D9', object: 'Не наша закупка', deadline: '24.12.2026', link: 'https://x/d9',
+    ai: { relevant: false, confidence: 0.95, reason: 'не наш профиль', suggested: 'drop', mode: 'full' },
+    aiHiddenFrom: 'items',
+  };
+  const fullSnap = {
+    ...SNAP, matched: 1, ai: { enabled: true, mode: 'full' },
+    items: [keep], hiddenByAi: [drop],
+  };
+  h.setSnapshot(fullSnap);
+  assert.deepEqual(h.alerts.visibleForTelegram([keep, drop], fullSnap).map(x => x.num), ['N1']);
+
+  const r = await h.alerts.runCycle(fullSnap);
+  assert.equal(r.sent, 1);
+  assert.equal(h.sends.length, 1);
+  assert.match(h.sends[0].text, /Новая автомобильная дорога/);
+  assert.match(h.sends[0].text, /ИИ: наша \(95%\) — ремонт дороги/);
+  assert.doesNotMatch(h.sends[0].text, /Не наша закупка/);
+}));
+
 await test('очередь чистится по hiddenByAi, даже если у закупки в очереди ещё нет метки ИИ', () => withNoAiEnv(async () => {
   const h = makeHarness();
   await h.alerts.connect(TOKEN);

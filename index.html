@@ -383,17 +383,17 @@
   </main>
 
   <details class="audit" id="hiddenBox" hidden>
-    <summary>Скрыто ИИ как не по теме<span class="audit-count" id="hiddenCount">0</span></summary>
+    <summary><span id="hiddenLabel">Скрыто ИИ как не по теме</span><span class="audit-count" id="hiddenCount">0</span></summary>
     <div class="audit-body">
-      <div class="audit-note">ИИ с уверенностью не ниже 85% счёл эти закупки не по теме. Они не попадают в основной список, Telegram и команды /list, /today, /week; здесь остаются для сверки, чтобы решение модели можно было проверить. Если ИИ ошибся, закупку можно вернуть, переключив AI_FILTER=recommend.</div>
+      <div class="audit-note" id="hiddenNote">ИИ с уверенностью не ниже 85% счёл эти закупки не по теме. Они не попадают в основной список, Telegram и команды /list, /today, /week; здесь остаются для сверки, чтобы решение модели можно было проверить. Если ИИ ошибся, закупку можно вернуть, переключив AI_FILTER=recommend.</div>
       <div id="hiddenList"></div>
     </div>
   </details>
 
   <details class="audit" id="reviewBox" hidden>
-    <summary>Возможно по теме — проверьте<span class="audit-count" id="reviewCount">0</span></summary>
+    <summary><span id="reviewLabel">Возможно по теме — проверьте</span><span class="audit-count" id="reviewCount">0</span></summary>
     <div class="audit-body">
-      <div class="audit-note">Признаки темы неполные: тема названа, но нет слов о работах (или наоборот). Автоматически не отсеиваем, чтобы не потерять нужное, — но в главный список не ставим. Если ИИ-проверка включена, рядом с закупкой видна её рекомендация. Закупки, которые ИИ уверенно счёл не нашей, скрыты из этого блока и остались в «Скрыто ИИ».</div>
+      <div class="audit-note" id="reviewNote">Признаки темы неполные: тема названа, но нет слов о работах (или наоборот). Автоматически не отсеиваем, чтобы не потерять нужное, — но в главный список не ставим. Если ИИ-проверка включена, рядом с закупкой видна её рекомендация. Закупки, которые ИИ уверенно счёл не нашей, скрыты из этого блока и остались в «Скрыто ИИ».</div>
       <div id="reviewList"></div>
     </div>
   </details>
@@ -484,6 +484,8 @@
     <div>
       Данные: <a href="https://zakupki.gov.ru/epz/order/extendedsearch/results.html" target="_blank" rel="noopener">ЕИС zakupki.gov.ru</a>.
       Отбираются закупки с открытым приёмом заявок в Костромской, Ярославской и Ивановской областях.
+      Смысловой отбор делает ИИ (DeepSeek): он оценивает каждого кандидата и решает «наша / проверить / не наша»;
+      правила <code>lib/relevance.mjs</code> в полном режиме кандидатов не отсеивают.
       Регион заказчика — по коду организации в ЕИС (41 / 71 / 33), названию и учётной карточке (ИНН 44 / 76 / 37, адрес).
       Темы: дороги, благоустройство территорий, зимнее содержание (только г. Кострома — дороги и территории).
     </div>
@@ -511,7 +513,9 @@
     errorBox: $('#errorBox'), list: $('#list'), toast: $('#toast'), fileWarn: $('#fileWarn'),
     warnBox: $('#warnBox'),
     hiddenBox: $('#hiddenBox'), hiddenCount: $('#hiddenCount'), hiddenList: $('#hiddenList'),
+    hiddenLabel: $('#hiddenLabel'), hiddenNote: $('#hiddenNote'),
     reviewBox: $('#reviewBox'), reviewCount: $('#reviewCount'), reviewList: $('#reviewList'),
+    reviewLabel: $('#reviewLabel'), reviewNote: $('#reviewNote'),
     offBox: $('#offBox'), offCount: $('#offCount'), offList: $('#offList'),
     notifyBox: $('#notifyBox'), notifyState: $('#notifyState'),
     nstep1: $('#nstep1'), nstep2: $('#nstep2'), nstep3: $('#nstep3'),
@@ -659,7 +663,7 @@
     el.hidden = false;
     el.className = 'ai-summary' + (ai.enabled ? '' : ' off');
     if (!ai.enabled) {
-      el.innerHTML = '<span>ИИ-проверка: ' + esc(ai.reason || 'выключена') + '</span>';
+      el.innerHTML = '<span>' + (ai.mode === 'full' ? 'ИИ-отбор: ' : 'ИИ-проверка: ') + esc(ai.reason || 'выключена') + '</span>';
       return;
     }
     const counts = ai.counts || {};
@@ -669,7 +673,23 @@
     const reviewChecked = (review.keep || 0) + (review.check || 0) + (review.drop || 0);
     const details = [];
     let text;
-    if (ai.mode === 'hide') {
+    if (ai.mode === 'full') {
+      const vis = (ai.visibleCounts && ai.visibleCounts.items) || {
+        keep: main.keep || 0,
+        check: main.check || 0,
+      };
+      const keep = Number(vis.keep) || 0;
+      const check = Number(vis.check) || 0;
+      const checked = Number(ai.checked) || 0;
+      const candidates = Number(ai.candidates) || 0;
+      const hidden = Number(ai.hiddenCounts && ai.hiddenCounts.items != null ? ai.hiddenCounts.items : (main.drop || 0)) || 0;
+      const pending = Number(ai.pending) || 0;
+      details.push(`проверено ${checked} из ${candidates}: наша ${keep} · проверить ${check}`
+        + (hidden ? ` · не наша ${hidden}` : '')
+        + (pending ? ` · без оценки ${pending}` : ''));
+      text = 'ИИ-отбор (DeepSeek): ' + details.join('; ') + '.';
+      if (hidden) text += ' Скрытые «не наша» — в блоке ниже, с причиной.';
+    } else if (ai.mode === 'hide') {
       const visMain = (ai.visibleCounts && ai.visibleCounts.items) || {
         keep: main.keep || 0,
         check: main.check || 0,
@@ -818,9 +838,14 @@
     if (S.snapshot.matched === 0) {
       const hidden = (S.snapshot.hiddenByAi || []).length;
       const extra = (S.snapshot.reviewed || 0) + (S.snapshot.offTopic || 0);
+      const fullAi = !!(S.snapshot.ai && S.snapshot.ai.mode === 'full');
       const notes = [];
-      if (hidden) notes.push(`ИИ скрыл ${hidden} ${plural(hidden)} как не по теме — проверьте блок «Скрыто ИИ» ниже`);
-      if (extra) notes.push(`в блоках «на проверку» и «отсеяно» — ${extra} закупок из этой выдачи`);
+      if (hidden) notes.push(fullAi
+        ? `ИИ-отбор не взял ${hidden} ${plural(hidden)} — причины в блоке «Скрыто ИИ» ниже`
+        : `ИИ скрыл ${hidden} ${plural(hidden)} как не по теме — проверьте блок «Скрыто ИИ» ниже`);
+      if (extra) notes.push(fullAi
+        ? `в блоке «на проверку» — ${extra} закупок`
+        : `в блоках «на проверку» и «отсеяно» — ${extra} закупок из этой выдачи`);
       const hint = notes.length
         ? `<br><span style="font-size:13px">${notes.join('; ')}.</span>`
         : '<br><span style="font-size:13px">Попробуйте сменить запрос к ЕИС выше.</span>';
@@ -855,28 +880,40 @@
     const hidden = snap.hiddenByAi || [];
     const review = snap.reviewItems || [];
     const off = snap.offItems || [];
+    const fullAi = !!(snap.ai && snap.ai.mode === 'full');
     if (els.hiddenBox) {
       els.hiddenBox.hidden = hidden.length === 0;
       els.hiddenCount.textContent = hidden.length;
+      if (els.hiddenLabel) els.hiddenLabel.textContent = fullAi ? 'Скрыто ИИ-отбором как не наша' : 'Скрыто ИИ как не по теме';
+      if (els.hiddenNote) els.hiddenNote.textContent = fullAi
+        ? 'ИИ-отбор не включил эти закупки в список: он счёл их не нашими. Они не попадают в основной список, Telegram и команды /list, /today, /week; здесь остаются для сверки, с причиной. Если ИИ ошибся, верните прежний отбор по правилам переменной AI_FILTER=hide (рекомендательный режим — AI_FILTER=recommend).'
+        : 'ИИ с уверенностью не ниже 85% счёл эти закупки не по теме. Они не попадают в основной список, Telegram и команды /list, /today, /week; здесь остаются для сверки, чтобы решение модели можно было проверить. Если ИИ ошибся, закупку можно вернуть, переключив AI_FILTER=recommend.';
       els.hiddenList.innerHTML = hidden.map(auditRow).join('');
     }
     if (els.reviewBox) {
       els.reviewBox.hidden = review.length === 0;
       els.reviewCount.textContent = review.length;
+      if (els.reviewLabel) els.reviewLabel.textContent = fullAi ? 'ИИ не проверил — будут проверены позже' : 'Возможно по теме — проверьте';
+      if (els.reviewNote) els.reviewNote.textContent = fullAi
+        ? 'Эти закупки прошли объективные проверки (срок, три области, зимнее ограничение), но ИИ не успел их проверить из-за лимита или ошибки API. В основной список они не попадают и в Telegram не отправляются; следующий цикл проверит их снова.'
+        : 'Признаки темы неполные: тема названа, но нет слов о работах (или наоборот). Автоматически не отсеиваем, чтобы не потерять нужное, — но в главный список не ставим. Если ИИ-проверка включена, рядом с закупкой видна её рекомендация. Закупки, которые ИИ уверенно счёл не нашей, скрыты из этого блока и остались в «Скрыто ИИ».';
       els.reviewList.innerHTML = review.map(auditRow).join('');
     }
     if (els.offBox) {
       const total = snap.offTopic || off.length;
-      els.offBox.hidden = total === 0;
-      els.offCount.textContent = total;
-      const reasons = Object.entries(snap.offReasons || {}).sort((a, b) => b[1] - a[1]);
-      const head = reasons.length
-        ? `<div class="areasons">${reasons.map(([r, n]) => `<span class="areason">${esc(r)} — ${n}</span>`).join('')}</div>`
-        : '';
-      const tail = total > off.length
-        ? `<div class="audit-note">показаны первые ${off.length} из ${total}; полный список за текущий цикл — в data/offtopic-history.json</div>`
-        : '';
-      els.offList.innerHTML = head + off.map(auditRow).join('') + tail;
+      // В полном ИИ-отборе правила не отсеивают закупки — блок «отсеяно» не нужен.
+      els.offBox.hidden = fullAi || total === 0;
+      if (!fullAi) {
+        els.offCount.textContent = total;
+        const reasons = Object.entries(snap.offReasons || {}).sort((a, b) => b[1] - a[1]);
+        const head = reasons.length
+          ? `<div class="areasons">${reasons.map(([r, n]) => `<span class="areason">${esc(r)} — ${n}</span>`).join('')}</div>`
+          : '';
+        const tail = total > off.length
+          ? `<div class="audit-note">показаны первые ${off.length} из ${total}; полный список за текущий цикл — в data/offtopic-history.json</div>`
+          : '';
+        els.offList.innerHTML = head + off.map(auditRow).join('') + tail;
+      }
     }
   }
 
