@@ -508,6 +508,7 @@ await test('/start присылает справку', async () => {
   p.store.pending.push(update(555, '/start', 303));
   await p.bot.pollOnce({ timeout: 0 });
   assert.match(p.store.sent[0].text, /Что умеет этот бот/);
+  assert.match(p.store.sent[0].text, /Зимнее содержание ищется только по г\. Кострома/);
   assert.equal(p.bot.status().stats.help, 1);
 });
 
@@ -827,6 +828,7 @@ await test('/topics возвращает три темы, сразу скани�
   assert.equal(p.calls.refresh, 1);
   assert.match(p.store.sent[0].text, /Поиск по трём темам включён/);
   assert.match(p.store.sent[0].text, /Дороги, Благоустройство, Зимнее содержание/);
+  assert.match(p.store.sent[0].text, /Зимнее содержание ищу только по г\. Кострома/);
   assert.match(p.store.sent[1].text, /Закупки сейчас/);
   assert.equal(p.bot.status().stats.topics, 1);
 });
@@ -847,6 +849,7 @@ await test('/status при трёх темах показывает темы, о
   const text = p.store.sent[0].text;
   assert.match(text, /Темы: Дороги, Благоустройство, Зимнее содержание/);
   assert.match(text, /Области: Костромская, Ярославская, Ивановская/);
+  assert.match(text, /Зимнее содержание — только г\. Кострома \(дороги и территории\)/);
   assert.match(text, /По областям: Кострома 1 · Ярославль 2 · Иваново 1/);
 });
 

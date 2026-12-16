@@ -10,8 +10,10 @@ import assert from 'node:assert/strict';
 import {
   REGION_IDS, REGIONS, regionByOrgCode, regionTitle, nameVerdict, cardVerdict,
   classifyRecord, seedCacheFromCards,
+  mentionsKostromaCity, mentionsKostromaCityPhrase, mentionsOtherKostromaPlace, objectMentionsOtherKostromaPlace,
+  cityScopeVerdict, kostromaCityVerdict,
 } from '../lib/region.mjs';
-import { resolveSearch, topicForQuery, TOPIC_IDS } from '../lib/topics.mjs';
+import { resolveSearch, topicForQuery, TOPIC_IDS, TOPICS, topicCityScope } from '../lib/topics.mjs';
 
 let passed = 0;
 const checks = [];
@@ -190,6 +192,79 @@ await checkAsync(async () => {
   assert.equal(r.verified, false);
 }, 'если карточка недоступна, сильное название не теряется');
 
+// ── город Кострома: зимняя тема идёт только по городу ────────────────────────
+check(() => assert.equal(mentionsKostromaCity('г. Кострома'), true), 'город: г. Кострома');
+check(() => assert.equal(mentionsKostromaCity('на территории города Костромы'), true), 'город: города Костромы');
+check(() => assert.equal(mentionsKostromaCity('Костромской области'), false), 'область — не город: Костромской области');
+check(() => assert.equal(mentionsKostromaCity('Костромского района'), false), 'район — не город: Костромского района');
+check(() => assert.equal(mentionsKostromaCity('город Шарья'), false), 'Шарья — не Кострома');
+check(() => assert.equal(mentionsKostromaCityPhrase('в городе Костроме'), true), 'фраза: в городе Костроме');
+check(() => assert.equal(mentionsKostromaCityPhrase('Зимнее содержание автомобильной дороги «Кострома — Буй»'), false), 'дорога «Кострома — Буй» — не город');
+
+check(() => assert.equal(mentionsOtherKostromaPlace('АДМИНИСТРАЦИЯ ГОРОДСКОГО ОКРУГА ГОРОД ШАРЬЯ КОСТРОМСКОЙ ОБЛАСТИ'), true), 'другой город: Шарья');
+check(() => assert.equal(mentionsOtherKostromaPlace('АДМИНИСТРАЦИЯ КОСТРОМСКОГО МУНИЦИПАЛЬНОГО РАЙОНА'), true), 'другой район: Костромской');
+check(() => assert.equal(mentionsOtherKostromaPlace('АДМИНИСТРАЦИЯ ГОРОДА КОСТРОМЫ'), false), 'город Кострома — не другой муниципалитет');
+
+check(() => assert.equal(objectMentionsOtherKostromaPlace('улица Островского'), false), 'улица Островского — не Островский район');
+check(() => assert.equal(objectMentionsOtherKostromaPlace('в Галичском районе'), true), 'в Галичском районе — другой муниципалитет');
+check(() => assert.equal(objectMentionsOtherKostromaPlace('городского округа город Шарья'), true), 'город Шарья — другой муниципалитет');
+check(() => assert.equal(objectMentionsOtherKostromaPlace('в городе Костроме'), false), 'город Кострома — не другой муниципалитет');
+check(() => assert.equal(objectMentionsOtherKostromaPlace('Костромской район'), true), 'Костромской район — другой муниципалитет');
+
+const cityCases = [
+  ['Администрация города Костромы', 'Зимнее содержание автомобильных дорог города Костромы', { city: true, via: 'object' }, 'город назван в объекте'],
+  ['МКУ ГОРОДА КОСТРОМЫ "ДИРЕКЦИЯ ПРОГРАММ"', 'Выполнение работ по расчистке снега', { city: true, via: 'name' }, 'город назван в заказчике'],
+  ['МКУ ГОРОДА КОСТРОМЫ "ДИРЕКЦИЯ ПРОГРАММ"', 'Расчистка снега на улице Островского', { city: true, via: 'name' }, 'улица Островского не делает заказчика другим городом'],
+  ['АДМИНИСТРАЦИЯ ГОРОДСКОГО ОКРУГА ГОРОД ШАРЬЯ КОСТРОМСКОЙ ОБЛАСТИ', 'Выполнение работ по зимнему содержанию общественных территорий городского округа город Шарья', { city: false, via: 'other' }, 'Шарья — не город Кострома'],
+  ['АДМИНИСТРАЦИЯ КОСТРОМСКОГО МУНИЦИПАЛЬНОГО РАЙОНА', 'Зимнее содержание автомобильных дорог Костромского района', { city: false, via: 'other' }, 'Костромской район — не город Кострома'],
+  ['ОБЛАСТНОЕ ГОСУДАРСТВЕННОЕ КАЗЕННОЕ УЧРЕЖДЕНИЕ "АГЕНТСТВО ГОСУДАРСТВЕННЫХ ЗАКУПОК КОСТРОМСКОЙ ОБЛАСТИ"', 'Зимнее содержание автомобильных дорог в Галичском районе', { city: false, via: 'other' }, 'областное агентство закупает для района — не город'],
+  ['ОБЛАСТНОЕ ГОСУДАРСТВЕННОЕ КАЗЕННОЕ УЧРЕЖДЕНИЕ "АГЕНТСТВО ГОСУДАРСТВЕННЫХ ЗАКУПОК КОСТРОМСКОЙ ОБЛАСТИ"', 'Зимнее содержание автомобильных дорог в городе Костроме', { city: true, via: 'object' }, 'областное агентство закупает для города — город'],
+  ['ОБЛАСТНОЕ ГОСУДАРСТВЕННОЕ КАЗЕННОЕ УЧРЕЖДЕНИЕ "АГЕНТСТВО ГОСУДАРСТВЕННЫХ ЗАКУПОК КОСТРОМСКОЙ ОБЛАСТИ"', 'Зимнее содержание автомобильных дорог Костромской области', { city: false, via: 'agency' }, 'областное агентство без указания города — не город'],
+  ['ОБЛАСТНОЕ ГОСУДАРСТВЕННОЕ КАЗЕННОЕ УЧРЕЖДЕНИЕ "АГЕНТСТВО ГОСУДАРСТВЕННЫХ ЗАКУПОК КОСТРОМСКОЙ ОБЛАСТИ"', 'Зимнее содержание автомобильной дороги «Кострома — Буй»', { city: false, via: 'agency' }, 'дорога «Кострома — Буй» — не город Кострома'],
+];
+for (const [customer, object, expected, label] of cityCases) {
+  check(() => assert.deepEqual(cityScopeVerdict({ customer, object }), expected), 'город: ' + label);
+}
+check(() => assert.equal(cityScopeVerdict({ customer: 'ОБЛАСТНОЕ ГОСУДАРСТВЕННОЕ БЮДЖЕТНОЕ УЧРЕЖДЕНИЕ ЗДРАВООХРАНЕНИЯ "КОСТРОМСКАЯ ОБЛАСТНАЯ БОЛЬНИЦА"', object: 'Оказание услуг по уборке снега' }), null), 'областная больница без города — нужна карточка');
+
+await checkAsync(async () => {
+  const rec = {
+    orgCode: '03413000003',
+    customer: 'ОБЛАСТНОЕ ГОСУДАРСТВЕННОЕ БЮДЖЕТНОЕ УЧРЕЖДЕНИЕ ЗДРАВООХРАНЕНИЯ "КОСТРОМСКАЯ ОБЛАСТНАЯ БОЛЬНИЦА"',
+    object: 'Оказание услуг по уборке снега',
+  };
+  const r = await kostromaCityVerdict(rec, {
+    session: { async get() { return { status: 200, body: cardHtml({ address: '156000, КОСТРОМСКАЯ ОБЛАСТЬ, Г. КОСТРОМА', inn: '4401000000', name: 'БОЛЬНИЦА' }) }; } },
+    cache: {}, budget: { left: 5 },
+  });
+  assert.deepEqual(r, { city: true, via: 'card' }, 'адрес карточки — Кострома');
+}, 'город по адресу карточки: Кострома');
+
+await checkAsync(async () => {
+  const rec = {
+    orgCode: '03413000003',
+    customer: 'ОБЛАСТНОЕ ГОСУДАРСТВЕННОЕ БЮДЖЕТНОЕ УЧРЕЖДЕНИЕ ЗДРАВООХРАНЕНИЯ "КОСТРОМСКАЯ ОБЛАСТНАЯ БОЛЬНИЦА"',
+    object: 'Оказание услуг по уборке снега',
+  };
+  const r = await kostromaCityVerdict(rec, {
+    session: { async get() { return { status: 200, body: cardHtml({ address: '157000, КОСТРОМСКАЯ ОБЛАСТЬ, Г. ШАРЬЯ', inn: '4401000000', name: 'БОЛЬНИЦА' }) }; } },
+    cache: {}, budget: { left: 5 },
+  });
+  assert.deepEqual(r, { city: false, via: 'card' }, 'адрес карточки — Шарья');
+}, 'город по адресу карточки: Шарья — не город');
+
+await checkAsync(async () => {
+  const rec = {
+    orgCode: '03413000003',
+    customer: 'ОБЛАСТНОЕ ГОСУДАРСТВЕННОЕ БЮДЖЕТНОЕ УЧРЕЖДЕНИЕ ЗДРАВООХРАНЕНИЯ "КОСТРОМСКАЯ ОБЛАСТНАЯ БОЛЬНИЦА"',
+    object: 'Оказание услуг по уборке снега',
+  };
+  const r = await kostromaCityVerdict(rec, {
+    cache: { '03413000003': { address: '156000, КОСТРОМСКАЯ ОБЛАСТЬ, Г. КОСТРОМА' } },
+  });
+  assert.deepEqual(r, { city: true, via: 'card' }, 'кэш карточки');
+}, 'город по кэшу карточки');
+
 // ── seed-организации ──────────────────────────────────────────────────────────
 const seed = seedCacheFromCards({
   '08412000007': { inn: '4401147992', address: '156000, КОСТРОМСКАЯ ОБЛАСТЬ, Г. КОСТРОМА', fullName: 'АГЕНТСТВО' },
@@ -208,12 +283,21 @@ check(() => {
   assert.equal(s.mode, 'topics');
   assert.equal(s.searchKey, 'topics');
   assert.deepEqual(s.topics, TOPIC_IDS);
-  assert.ok(s.queries.length >= 6, 'запросов должно быть несколько: ' + s.queries.length);
+  assert.ok(s.queries.length >= 7, 'запросов должно быть несколько: ' + s.queries.length);
   const qs = s.queries.map(x => x.query);
-  for (const q of ['ремонт автомобильных дорог', 'благоустройство', 'озеленение', 'зимнее содержание', 'уборка снега', 'расчистка снега']) {
+  for (const q of ['ремонт автомобильных дорог', 'благоустройство', 'озеленение', 'зимнее содержание', 'зимнее содержание автомобильных дорог', 'уборка снега', 'расчистка снега']) {
     assert.ok(qs.includes(q), 'нет запроса: ' + q);
   }
 }, 'по умолчанию — три темы');
+
+check(() => {
+  const winter = TOPICS.find(t => t.id === 'winter');
+  assert.ok(winter, 'есть зимняя тема');
+  assert.equal(topicCityScope('winter'), 'kostroma', 'зимняя тема ограничена городом Костромой');
+  assert.equal(topicCityScope('roads'), null, 'дороги — без городского ограничения');
+  assert.equal(topicCityScope('improvement'), null, 'благоустройство — без городского ограничения');
+  assert.ok(winter.queries.includes('зимнее содержание автомобильных дорог'), 'добавлен запрос про зимнее содержание автодорог');
+}, 'зимняя тема — город Кострома и новый запрос');
 
 check(() => {
   const s = resolveSearch({ mode: 'custom', keyword: 'ремонт дорог' });

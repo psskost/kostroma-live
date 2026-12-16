@@ -120,6 +120,21 @@ await test('список и сроки показывают область и т
   assert.match(deadlines, /Тема: Зимнее содержание · Регион: Ивановская область/);
 });
 
+await test('зимняя закупка города Костромы показывает город и пояснение', () => {
+  const item = {
+    num: 'K1', object: 'Расчистка от снега автомобильных дорог города Костромы',
+    region: 'kostroma', regionTitle: 'Костромская область', cityTitle: 'г. Кострома',
+    topics: ['winter'], topicTitles: ['Зимнее содержание'], deadline: '20.12.2026', link: 'https://x/k1',
+  };
+  const search = { mode: 'topics', topics: ['roads', 'improvement', 'winter'] };
+  const now = new Date(2026, 11, 13, 10, 0, 0).getTime();
+  const msg = buildPurchaseMessage(item, { search, now });
+  assert.match(msg.text, /Новая закупка · г\. Кострома/);
+  const list = buildListMessages([item], { search, now })[0].text;
+  assert.match(list, /Зимнее содержание — только г\. Кострома/);
+  assert.match(list, /Тема: Зимнее содержание · Регион: г\. Кострома/);
+});
+
 await test('очень длинное название не выходит за лимит Telegram (4096)', () => {
   const msg = buildPurchaseMessage({
     num: '1',

@@ -37,7 +37,7 @@ echo.
 node tests\telegram-integration.test.mjs
 if errorlevel 1 goto fail
 echo.
-echo Все проверки пройдены: отбор по трём темам и трём областям, уведомления в Telegram работают как задумано.
+echo Все проверки пройдены: отбор по трём темам (зимнее содержание — только г. Кострома) и трём областям, уведомления в Telegram работают как задумано.
 pause
 exit /b 0
 

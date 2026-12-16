@@ -299,7 +299,7 @@
     <input class="kw" id="keyword" type="text" placeholder="свой запрос — искать только его" autocomplete="off">
     <button class="btn" id="applyKeyword">Искать только это</button>
     <button class="btn" id="resetTopics" hidden>Вернуть три темы</button>
-    <span class="hint" id="searchHint">три темы сканируются автоматически</span>
+    <span class="hint" id="searchHint">три темы; зимнее содержание — только г. Кострома</span>
   </section>
 
   <section class="panel filters" aria-label="Фильтры по региону и теме">
@@ -384,7 +384,8 @@
     <div class="audit-body">
       <div class="audit-note">
         Бот в Telegram присылает отдельное сообщение о каждой новой закупке из главного списка —
-        по трём областям и трём темам (дороги, благоустройство, зимнее содержание). В сообщении видно область и тему.
+        по трём областям и трём темам (дороги, благоустройство, зимнее содержание).
+        Зимнее содержание ищется только по г. Кострома (дороги и территории). В сообщении видно область и тему.
         Токен хранится только на этом компьютере (data/telegram.json) и на страницу не возвращается.
         По закупкам, которые уже были в списке на момент настройки или смены поиска, сообщений не будет — только по новым.
       </div>
@@ -455,7 +456,7 @@
       Данные: <a href="https://zakupki.gov.ru/epz/order/extendedsearch/results.html" target="_blank" rel="noopener">ЕИС zakupki.gov.ru</a>.
       Отбираются закупки с открытым приёмом заявок в Костромской, Ярославской и Ивановской областях.
       Регион заказчика — по коду организации в ЕИС (41 / 71 / 33), названию и учётной карточке (ИНН 44 / 76 / 37, адрес).
-      Темы: дороги, благоустройство территорий, зимнее содержание.
+      Темы: дороги, благоустройство территорий, зимнее содержание (только г. Кострома — дороги и территории).
     </div>
     <div>Сервер работает локально или на VPS · обновление ЕИС каждые 15 минут · уведомления и команды — в Telegram</div>
   </footer>
@@ -609,7 +610,7 @@
       if (S.topic && !(Array.isArray(x.topics) && x.topics.includes(S.topic))) return false;
       if (q) {
         const hay = ((x.object || '') + ' ' + (x.customer || '') + ' '
-          + (x.regionTitle || '') + ' ' + itemTopicTitles(x).join(' ')).toLowerCase();
+          + (x.cityTitle || '') + ' ' + (x.regionTitle || '') + ' ' + itemTopicTitles(x).join(' ')).toLowerCase();
         if (!hay.includes(q)) return false;
       }
       if (S.activeOnly && x.daysLeft != null && x.daysLeft < 0) return false;
@@ -645,8 +646,9 @@
     const stageBadge = x.stage && x.stage !== 'Подача заявок'
       ? `<span class="badge stage-badge">${esc(x.stage)}</span>` : '';
     const newBadge = isNew(x) ? '<span class="badge new-badge">новое</span>' : '';
-    const regionBadge = x.regionTitle
-      ? `<span class="badge region-badge">${esc(x.regionTitle)}</span>` : '';
+    const placeTitle = x.cityTitle || x.regionTitle;
+    const regionBadge = placeTitle
+      ? `<span class="badge region-badge">${esc(placeTitle)}</span>` : '';
     const topicBadges = itemTopicTitles(x)
       .map(t => `<span class="badge topic-badge">${esc(t)}</span>`).join('');
     const verify = x.regionVerified
@@ -697,7 +699,7 @@
   // Строка журнала отбора: то же извещение, но без громоздкой карточки.
   function auditRow(x) {
     const lawClass = x.law === '223-ФЗ' ? 'law223' : 'law44';
-    const tags = [x.regionTitle, ...itemTopicTitles(x)].filter(Boolean);
+    const tags = [x.cityTitle || x.regionTitle, ...itemTopicTitles(x)].filter(Boolean);
     return `<div class="arow">
       <div class="ahead">
         ${x.law ? `<span class="badge ${lawClass}">${esc(x.law)}</span>` : ''}
@@ -843,13 +845,17 @@
       const titles = ids.map(id => TOPIC_TITLES[id]).filter(Boolean);
       els.searchModeLabel.textContent = 'Ищу по темам:';
       els.searchTopicsText.textContent = titles.length ? titles.join(' · ') : 'Дороги · Благоустройство · Зимнее содержание';
-      els.searchHint.textContent = 'три темы сканируются автоматически';
+      els.searchHint.textContent = ids.includes('winter')
+        ? 'три темы; зимнее содержание — только г. Кострома'
+        : 'выбранные темы сканируются автоматически';
       els.resetTopics.hidden = true;
       els.keyword.placeholder = 'свой запрос — искать только его';
     } else if (search) {
       els.searchModeLabel.textContent = 'Ищу только по запросу:';
       els.searchTopicsText.textContent = '«' + (search.customQuery || keyword || '') + '»';
-      els.searchHint.textContent = 'свой запрос заменяет три темы';
+      els.searchHint.textContent = search.detectedTopic === 'winter'
+        ? 'зимний запрос — только г. Кострома (дороги и территории)'
+        : 'свой запрос заменяет три темы';
       els.resetTopics.hidden = false;
       els.keyword.placeholder = 'другой запрос — заменить';
     } else {
