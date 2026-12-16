@@ -32,12 +32,17 @@ echo.
 node tests\bootstrap.test.mjs
 if errorlevel 1 goto fail
 echo.
+echo Проверяю ИИ-проверку DeepSeek (ключ, кэш, рекомендации, Telegram; без сети)...
+echo.
+node tests\ai.test.mjs
+if errorlevel 1 goto fail
+echo.
 echo Проверяю обмен с Bot API Telegram на локальной заглушке (TLS и прокси, без сети)...
 echo.
 node tests\telegram-integration.test.mjs
 if errorlevel 1 goto fail
 echo.
-echo Все проверки пройдены: отбор по трём темам (зимнее содержание — только г. Кострома) и трём областям, уведомления в Telegram работают как задумано.
+echo Все проверки пройдены: отбор по трём темам (зимнее содержание — только г. Кострома) и трём областям, ИИ-проверка, уведомления в Telegram работают как задумано.
 pause
 exit /b 0
 
@@ -46,7 +51,7 @@ echo.
 echo ПРОВЕРКИ НЕ ПРОЙДЕНЫ.
 echo В таком виде приложение может снова показать не те закупки или потерять нужные,
 echo либо отправить в Telegram не то сообщение.
-echo Исправьте код (lib\region.mjs, lib\relevance.mjs, lib\topics.mjs, lib\refresh.mjs, lib\notify.mjs, lib\alerts.mjs, lib\commands.mjs, lib\bootstrap.mjs, lib\telegram.mjs, lib\proxy.mjs)
+echo Исправьте код (lib\region.mjs, lib\relevance.mjs, lib\topics.mjs, lib\ai.mjs, lib\refresh.mjs, lib\notify.mjs, lib\alerts.mjs, lib\commands.mjs, lib\bootstrap.mjs, lib\telegram.mjs, lib\proxy.mjs)
 echo и запустите check.bat снова.
 pause
 exit /b 1

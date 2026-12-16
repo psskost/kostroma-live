@@ -11,6 +11,7 @@ import { Alerts, mergeCandidates } from './lib/alerts.mjs';
 import { BotCommands, cleanKeyword } from './lib/commands.mjs';
 import { resolveSearch } from './lib/topics.mjs';
 import { applyEnvToken, applyBindingSeed, bindHost } from './lib/bootstrap.mjs';
+import { aiConfig } from './lib/ai.mjs';
 
 process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0'; // сертификат ЕИС (Минцифры) не входит в доверенные Node
 
@@ -532,6 +533,13 @@ function start(port, attempt = 0) {
     if (ast.configured && ast.target) console.log('  команды бота: /list, /today, /week, /status, /refresh, /key, /topics, /on, /off, /help');
     if (PROXY) console.log(`  запросы к ЕИС идут через прокси: ${PROXY}`);
     console.log(`  node ${process.version} · ${process.platform}/${process.arch} · часовой пояс ${TZ_NAME}`);
+    const aiCfg = aiConfig();
+    if (aiCfg.enabled) {
+      console.log(`  ИИ-проверка: рекомендации, модель ${aiCfg.model} — ключ найден`
+        + (aiCfg.keyName === 'deepseek_API' ? ' (переменная deepseek_API)' : ''));
+    } else {
+      console.log(`  ИИ-проверка: выключена — ${aiCfg.reason}`);
+    }
     const dataOk = canWriteData();
     console.log(`  данные: ${DATA_DIR}` + (dataOk ? '' : ' — каталог только для чтения: состояние не сохранится'));
     console.log('');

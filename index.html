@@ -110,6 +110,10 @@
   .chip-btn.on .cnt{color:#bff6ea}
   .region-badge{color:#cfe0ff;background:rgba(111,157,255,.14);border-color:rgba(111,157,255,.3);text-transform:none;letter-spacing:0;font-weight:600}
   .topic-badge{color:#bff6ea;background:rgba(61,220,191,.12);border-color:rgba(61,220,191,.28);text-transform:none;letter-spacing:0;font-weight:600}
+  .ai-badge{text-transform:none;letter-spacing:0;font-weight:600}
+  .ai-badge.ai-keep{color:#bff6ea;background:rgba(61,220,191,.12);border-color:rgba(61,220,191,.28)}
+  .ai-badge.ai-check{color:#ffe2b0;background:rgba(255,193,94,.12);border-color:rgba(255,193,94,.3)}
+  .ai-badge.ai-drop{color:#ffc3cc;background:rgba(255,107,129,.12);border-color:rgba(255,107,129,.32)}
 
   /* ── статистика ── */
   .stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:14px}
@@ -123,6 +127,19 @@
 
   .meta-row{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;font-size:12.5px;color:var(--muted-2);margin:2px 2px 16px}
   .meta-row .right{display:flex;align-items:center;gap:10px}
+  .ai-summary{padding:9px 12px;border-radius:12px;background:rgba(111,157,255,.07);border:1px solid rgba(111,157,255,.18);color:var(--muted);font-size:12.5px;line-height:1.5;margin:0 2px 14px}
+  .ai-summary.off{background:var(--panel);border-color:var(--line);color:var(--muted-2)}
+  .ai-summary .ai-err{color:#ffc3cc;overflow-wrap:anywhere}
+  .ai-line{display:flex;align-items:flex-start;gap:8px;flex-wrap:wrap;margin-top:11px;padding:7px 10px;border-radius:10px;background:rgba(255,255,255,.03);border:1px solid var(--line);font-size:12px;line-height:1.45;color:var(--muted)}
+  .ai-line.ai-keep{border-color:rgba(61,220,191,.2);background:rgba(61,220,191,.05)}
+  .ai-line.ai-check{border-color:rgba(255,193,94,.28);background:rgba(255,193,94,.06)}
+  .ai-line.ai-drop{border-color:rgba(255,107,129,.28);background:rgba(255,107,129,.06)}
+  .ai-line.compact{margin-top:0;padding:6px 9px;font-size:11.5px}
+  .ai-line .ai-mark{font-size:10px;letter-spacing:.06em;text-transform:uppercase;font-weight:750;color:var(--accent);flex:0 0 auto;margin-top:1px}
+  .ai-line.ai-check .ai-mark{color:var(--warn)}
+  .ai-line.ai-drop .ai-mark{color:var(--danger)}
+  .ai-line .ai-text{flex:1 1 150px;min-width:0;overflow-wrap:anywhere}
+  .ai-line .ai-conf{flex:0 0 auto;font-size:11px;color:var(--muted-2);font-variant-numeric:tabular-nums}
   .chip{display:inline-flex;align-items:center;gap:7px;padding:5px 11px;border-radius:999px;background:var(--panel);border:1px solid var(--line);color:var(--muted);font-size:12.5px}
 
   .progress{display:none;align-items:center;gap:12px;margin:0 2px 14px;font-size:12.5px;color:var(--muted)}
@@ -350,6 +367,8 @@
     </div>
   </div>
 
+  <div class="ai-summary" id="aiSummary" hidden></div>
+
   <div class="progress" id="progress">
     <div class="track"><div class="bar" id="progressBar"></div></div>
     <span id="progressText">сканирую ЕИС…</span>
@@ -366,7 +385,7 @@
   <details class="audit" id="reviewBox" hidden>
     <summary>Возможно по теме — проверьте<span class="audit-count" id="reviewCount">0</span></summary>
     <div class="audit-body">
-      <div class="audit-note">Признаки темы неполные: тема названа, но нет слов о работах (или наоборот). Автоматически не отсеиваем, чтобы не потерять нужное, — но в главный список не ставим.</div>
+      <div class="audit-note">Признаки темы неполные: тема названа, но нет слов о работах (или наоборот). Автоматически не отсеиваем, чтобы не потерять нужное, — но в главный список не ставим. Если ИИ-проверка включена, рядом с закупкой видна и её рекомендация; пока она тоже ничего не переносит.</div>
       <div id="reviewList"></div>
     </div>
   </details>
@@ -477,7 +496,7 @@
     searchHint: $('#searchHint'), resetTopics: $('#resetTopics'),
     regionChips: $('#regionChips'), topicChips: $('#topicChips'),
     statCount: $('#statCount'), statSum: $('#statSum'), statSoon: $('#statSoon'), statNew: $('#statNew'),
-    metaText: $('#metaText'), countdown: $('#countdown'),
+    metaText: $('#metaText'), countdown: $('#countdown'), aiSummary: $('#aiSummary'),
     progress: $('#progress'), progressBar: $('#progressBar'), progressText: $('#progressText'),
     errorBox: $('#errorBox'), list: $('#list'), toast: $('#toast'), fileWarn: $('#fileWarn'),
     warnBox: $('#warnBox'),
@@ -501,6 +520,7 @@
     kostroma: 'Костромская область', yaroslavl: 'Ярославская область', ivanovo: 'Ивановская область',
   };
   const ALL_TOPICS = ['roads', 'improvement', 'winter'];
+  const AI_LABELS = { keep: 'наша', check: 'проверить', drop: 'не наша' };
 
   const S = {
     snapshot: null,
@@ -589,6 +609,70 @@
     return [];
   }
 
+  // ИИ-проверка: только рекомендация. Вердикт и причина приходят с сервера в item.ai;
+  // если ИИ выключен или не ответил, этих полей просто нет.
+  function aiPct(ai) {
+    const n = Number(ai && ai.confidence);
+    return Number.isFinite(n) ? Math.round(Math.max(0, Math.min(1, n)) * 100) + '%' : '';
+  }
+
+  function aiBadgeHtml(x) {
+    const ai = x && x.ai;
+    if (!ai || !AI_LABELS[ai.suggested]) return '';
+    const title = 'ИИ: ' + AI_LABELS[ai.suggested] + (aiPct(ai) ? ' · ' + aiPct(ai) : '') + (ai.reason ? ' — ' + ai.reason : '');
+    return `<span class="badge ai-badge ai-${ai.suggested}" title="${esc(title)}">ИИ: ${esc(AI_LABELS[ai.suggested])}</span>`;
+  }
+
+  function aiLineHtml(x, compact) {
+    const ai = x && x.ai;
+    if (!ai || !ai.reason || !AI_LABELS[ai.suggested]) return '';
+    const pct = aiPct(ai);
+    return `<div class="ai-line ai-${ai.suggested}${compact ? ' compact' : ''}">`
+      + `<span class="ai-mark">ИИ</span>`
+      + `<span class="ai-text">${esc(ai.reason)}</span>`
+      + (pct ? `<span class="ai-conf" title="Уверенность ИИ">${pct}</span>` : '')
+      + '</div>';
+  }
+
+  function renderAiSummary() {
+    const el = els.aiSummary;
+    if (!el) return;
+    const ai = S.snapshot && S.snapshot.ai;
+    if (!ai) {
+      el.hidden = true;
+      el.textContent = '';
+      el.className = 'ai-summary';
+      return;
+    }
+    el.hidden = false;
+    el.className = 'ai-summary' + (ai.enabled ? '' : ' off');
+    if (!ai.enabled) {
+      el.innerHTML = '<span>ИИ-проверка: ' + esc(ai.reason || 'выключена') + '</span>';
+      return;
+    }
+    const counts = ai.counts || {};
+    const main = counts.items || {};
+    const review = counts.review || {};
+    const mainChecked = (main.keep || 0) + (main.check || 0) + (main.drop || 0);
+    const reviewChecked = (review.keep || 0) + (review.check || 0) + (review.drop || 0);
+    const details = [];
+    if (mainChecked || !ai.checked) {
+      details.push(`в основном списке наша ${main.keep || 0} · проверить ${main.check || 0} · не наша ${main.drop || 0}`);
+    }
+    if (reviewChecked) {
+      details.push(`на проверке наша ${review.keep || 0} · проверить ${review.check || 0} · не наша ${review.drop || 0}`);
+    }
+    let text = 'ИИ-проверка (рекомендации, DeepSeek): ' + (details.length ? details.join('; ') : 'оценок пока нет');
+    text += '. Список не меняется.';
+    let html = '<span>' + esc(text) + '</span>';
+    const errs = Array.isArray(ai.errors) ? ai.errors.filter(e => e && e.message) : [];
+    if (errs.length) html += ' <span class="ai-err">⚠ ' + esc(errs[0].message) + '</span>';
+    el.innerHTML = html;
+    el.title = 'модель ' + (ai.model || '')
+      + (ai.fromCache ? ' · из кэша ' + ai.fromCache : '')
+      + (ai.newChecked ? ' · новых ' + ai.newChecked : '');
+  }
+
   function currentSearch() {
     return S.search || (S.snapshot && S.snapshot.search) || null;
   }
@@ -658,7 +742,7 @@
       <article class="card">
         <div class="card-head">
           <span class="badge ${lawClass}">${esc(lawText)}</span>
-          ${regionBadge}${topicBadges}${stageBadge}${newBadge}
+          ${regionBadge}${topicBadges}${aiBadgeHtml(x)}${stageBadge}${newBadge}
           <span class="num">№ ${esc(x.num)}</span>
         </div>
         <h2 class="object">${esc(x.object || 'Объект закупки не указан')}</h2>
@@ -671,6 +755,7 @@
           <div class="fact"><div class="f-label">Подача заявок</div><div class="f-value ${dlClass}">${dl ? 'до ' + esc(dl) + ' · ' + daysText(x.daysLeft) : daysText(null)}</div></div>
           <div class="fact"><div class="f-label">Размещено</div><div class="f-value muted">${esc(x.placed || '—')}</div></div>
         </div>
+        ${aiLineHtml(x)}
         <div class="card-foot">
           <a href="${esc(x.link)}" target="_blank" rel="noopener">Открыть в ЕИС →</a>
           ${verify}
@@ -705,9 +790,11 @@
         ${x.law ? `<span class="badge ${lawClass}">${esc(x.law)}</span>` : ''}
         ${tags.length ? `<span>${esc(tags.join(' · '))}</span>` : ''}
         <span>№ ${esc(x.num)}</span>
+        ${aiBadgeHtml(x)}
         ${x.reason ? `<span class="areason">${esc(x.reason)}</span>` : ''}
       </div>
       <div class="aobj">${esc(x.object || 'Объект закупки не указан')}</div>
+      ${aiLineHtml(x, true)}
       <div class="afoot">
         <span>${esc(x.customer || '')}</span>
         <span>${fmtMoney(x.price)} · <a href="${esc(x.link)}" target="_blank" rel="noopener">ЕИС →</a></span>
@@ -1024,6 +1111,7 @@
     renderFilters();
     renderStats();
     renderMeta();
+    renderAiSummary();
     renderLive();
     renderProgress();
     renderList();
