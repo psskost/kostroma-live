@@ -397,7 +397,7 @@
       <input type="checkbox" id="activeOnly" checked>
       срок не истёк
     </label>
-    <button class="btn primary" id="refreshBtn"><span class="spin"></span>Обновить сейчас</button>
+    <button class="btn primary" id="refreshBtn" title="Ручная проверка ЕИС — доступна в любое время"><span class="spin"></span>Обновить сейчас</button>
   </section>
 
   <section class="panel query-row">
@@ -581,7 +581,7 @@
       Расстояние от Костромы — по прямой, по справочнику населённых пунктов
       (<a href="https://github.com/NickyX3/russia_settlements" target="_blank" rel="noopener">Минздрав РФ / АНО «ЦПУР», CC BY-NC-SA 4.0</a>).
     </div>
-    <div>Сервер работает локально или на VPS · обновление ЕИС каждые 15 минут · уведомления и команды — в Telegram</div>
+    <div>Сервер работает локально или на VPS · автоматическая проверка ЕИС — 1 раз в сутки, 08:00–20:00 МСК (вручную — в любое время) · уведомления и команды — в Telegram</div>
   </footer>
 </div>
 
@@ -1267,17 +1267,25 @@
     els.metaText.textContent = parts.join('  ·  ');
   }
 
+  // Время автосканирования показываем по Москве, даже если страницу открыли
+  // из другого часового пояса: расписание у сервера московское.
+  const mskTime = new Intl.DateTimeFormat('ru-RU', {
+    timeZone: 'Europe/Moscow', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit',
+  });
+  function moscowShort(ts) {
+    const parts = {};
+    for (const p of mskTime.formatToParts(new Date(ts))) parts[p.type] = p.value;
+    return (parts.day || '') + '.' + (parts.month || '') + ' в ' + (parts.hour || '') + ':' + (parts.minute || '');
+  }
+
   function renderCountdown() {
     const st = S.state || {};
-    let text = '—';
+    let text = 'автосканирование: 1 раз в сутки, 08:00–20:00 МСК';
     let mode = '';
     if (st.refreshing) { text = 'идёт сканирование ЕИС…'; mode = 'warn'; }
     else if (st.nextRefreshAt) {
-      const left = Math.max(0, Math.round((new Date(st.nextRefreshAt).getTime() - Date.now()) / 1000));
-      const m = Math.floor(left / 60);
-      const s = left % 60;
-      text = 'следующее обновление через ' + m + ':' + String(s).padStart(2, '0');
-    } else if (st.error) { text = 'обновление не удалось — повтор позже'; mode = 'err'; }
+      text = 'следующее автосканирование: ' + moscowShort(st.nextRefreshAt) + ' МСК';
+    } else if (st.error) { text = 'обновление не удалось — повтор в окне 08:00–20:00 МСК'; mode = 'err'; }
     els.countdown.textContent = text;
   }
 

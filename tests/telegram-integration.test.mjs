@@ -15,6 +15,7 @@ import { TelegramClient } from '../lib/telegram.mjs';
 import { parseProxy } from '../lib/proxy.mjs';
 import { Alerts } from '../lib/alerts.mjs';
 import { BotCommands } from '../lib/commands.mjs';
+import { validateTelegramHtml } from '../lib/notify.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURES = path.join(HERE, 'fixtures');
@@ -339,6 +340,17 @@ await test('полный путь: подключить → найти чат �
   assert.match(last.params.text, /Капремонт тротуара/);
   assert.match(last.params.text, /5 млн ₽/);
   assert.equal(last.params.reply_markup.inline_keyboard[0][0].url, 'https://x/3');
+  // Сообщение о закупке приходит оформленным: жирные подписи, курсив, разделитель.
+  assert.match(last.params.text, /^<b>🆕 Новая закупка · Кострома<\/b>\n/);
+  assert.match(last.params.text, /\n<b>Объект<\/b>\n/);
+  assert.match(last.params.text, /\n<b>Заказчик<\/b>\n/);
+  assert.match(last.params.text, /\n<b>НМЦК<\/b>\n/);
+  assert.match(last.params.text, /\n<b>Подача заявок<\/b>\n/);
+  assert.match(last.params.text, /\n━━━━━━━━━━━━━━━\n\n/);
+  assert.equal(validateTelegramHtml(last.params.text).ok, true, 'сообщение о закупке — валидный HTML');
+  // Приветствие тоже оформлено, а не «одним шрифтом».
+  assert.match(calls[before].params.text, /^<b>✅ Уведомления подключены<\/b>\n/);
+  assert.equal(validateTelegramHtml(calls[before].params.text).ok, true);
 
   // повторный цикл ничего не отправляет
   const count = calls.length;
@@ -420,7 +432,12 @@ await test('команда из Telegram: getUpdates с offset, ответ в т
   assert.equal(commands.candidates().length, 1, 'чат должен запомниться для «Найти мой чат»');
   const menu = calls.find(c => c.api === 'setMyCommands');
   assert.ok(menu, 'меню команд должно ставиться через Bot API');
-  assert.deepEqual(menu.params.commands.map(c => c.command), ['list', 'today', 'week', 'region', 'status', 'refresh', 'key', 'topics', 'on', 'off', 'help']);
+  assert.deepEqual(menu.params.commands.map(c => c.command), [
+    'start', 'list', 'today', 'week', 'region', 'status', 'refresh', 'key', 'topics', 'on', 'off', 'help',
+  ]);
+  for (const c of menu.params.commands) {
+    assert.ok(c.description && c.description.length <= 256, 'у /' + c.command + ' должно быть описание');
+  }
 
   updatesPayload.push({
     update_id: 2,
@@ -471,8 +488,32 @@ await test('команда из Telegram: getUpdates с offset, ответ в т
   assert.doesNotMatch(filtered.params.text, /Ремонт моста/);
   const kb = filtered.params.reply_markup.inline_keyboard.flat();
   assert.equal(kb.find(b => b.callback_data === 'reg:list:kostroma').text, '✓ Кострома (1)');
+  // Рядом с областями — кнопки режима; выбранная область в них сохраняется.
+  assert.equal(kb.find(b => b.callback_data === 'nav:list:kostroma').text, '✓ 📋 Сейчас');
+  assert.equal(kb.find(b => b.callback_data === 'nav:today:kostroma').text, '⏳ Сегодня');
+  assert.equal(kb.find(b => b.callback_data === 'nav:week:kostroma').text, '📅 7 дней');
+  // Разметка списка и ответа на нажатие — валидный Telegram HTML.
+  assert.equal(validateTelegramHtml(filtered.params.text).ok, true);
+  assert.match(filtered.params.text, /\n━━━━━━━━━━━━━━━\n\nВ Костромской области: 1 закупка[^\n]*\n\n1\. <b>Ремонт дороги<\/b>\n/);
+  assert.equal(validateTelegramHtml(answer.params.text).ok, true);
   assert.equal(files['commands-state.json'].offset, 4);
   updatesPayload = [];
+});
+
+await test('все сообщения, отправленные через Bot API, — валидный Telegram HTML в пределах лимита', () => {
+  const sent = calls.filter(c => c.api === 'sendMessage');
+  assert.ok(sent.length >= 4, 'должны быть приветствие, закупка, список и тест');
+  for (const c of sent) {
+    const text = String(c.params.text || '');
+    assert.ok(text.length <= 4096, 'сообщение длиннее лимита Telegram: ' + text.length);
+    const v = validateTelegramHtml(text);
+    assert.ok(v.ok, 'невалидный HTML: ' + v.errors.join('; '));
+    // Ручные сообщения из проверок транспорта — без разметки; сообщения бота — со структурой.
+    if (/Новая закупка|Закупки|Сроки|Уведомления|Проверка связи|Данных пока нет/.test(text)) {
+      assert.match(text, /<b>/, 'у сообщения бота нет жирного заголовка');
+      assert.match(text, /<i>|<blockquote>|━━━━━━━━━━━━━━━/, 'у сообщения бота нет структуры');
+    }
+  }
 });
 
 // ── уборка ───────────────────────────────────────────────────────────────────

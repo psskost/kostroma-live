@@ -1,5 +1,6 @@
 // Локальный сервер «Закупки Костромы — онлайн».
-// Отдаёт страницу и JSON-данные, сам периодически пересканирует ЕИС.
+// Отдаёт страницу и JSON-данные, сам проверяет ЕИС по расписанию:
+// 1 раз в сутки, 08:00–20:00 МСК (подробности — в lib/schedule.mjs).
 import http from 'node:http';
 import os from 'node:os';
 import { readFileSync, writeFileSync, unlinkSync, mkdirSync, existsSync } from 'node:fs';
@@ -13,6 +14,11 @@ import { resolveSearch } from './lib/topics.mjs';
 import { applyEnvToken, applyBindingSeed, bindHost } from './lib/bootstrap.mjs';
 import { samePageRequest } from './lib/access.mjs';
 import { aiConfig } from './lib/ai.mjs';
+import {
+  SCHEDULE_STATE_FILE, SCHEDULE_SUMMARY, DAILY_AT,
+  loadScheduleState, planNextRun, applyScheduleSuccess, applyScheduleFailure,
+  scheduleView, describeNextRun, isInWindow, formatMoscow, moscowClock, moscowDayKey, moscowAt,
+} from './lib/schedule.mjs';
 
 process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0'; // сертификат ЕИС (Минцифры) не входит в доверенные Node
 
@@ -26,11 +32,6 @@ const TZ_NAME = process.env.TZ;
 const STARTED_AT = Date.now();
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
-const REFRESH_EVERY_MS = Number(process.env.REFRESH_MIN) * 60_000 || 15 * 60 * 1000;
-const RETRY_MS = 3 * 60 * 1000;
-// Паузы после блокировки ЕИС: каждая следующая попытка реже предыдущей.
-const BLOCK_COOLDOWN_MIN = [30, 60, 120, 240];
-let blockStreak = 0;
 // Подсказка для /status и журнала, когда сеть площадки не пускает к ЕИС.
 const NETWORK_HINT = ' — похоже, с этого адреса нет доступа к zakupki.gov.ru: нужен российский IP или прокси (README, «Работа на сервере»).';
 
@@ -102,6 +103,13 @@ const state = {
   progress: null,
 };
 
+// Расписание автопроверки ЕИС: 1 раз в сутки в 08:00 МСК, окно [08:00, 20:00).
+// Дневной факт и серия повторов лежат в data/schedule-state.json и переживают
+// перезапуск: рестарт в тот же день не запускает сканирование повторно.
+let scheduleState = loadScheduleState(() => loadJson(SCHEDULE_STATE_FILE, null));
+// Что именно сейчас стоит в state.nextRefreshAt: { at, kind: 'auto'|'retry' }.
+let schedulePlan = null;
+
 const clients = new Set();
 let timer = null;
 let heartbeat = null;
@@ -152,6 +160,8 @@ const commands = new BotCommands({
     host: os.hostname(),
     tz: TZ_NAME,
     startedAt: STARTED_AT,
+    // Расписание для /status: те же поля и значения, что в /health и на странице.
+    schedule: currentScheduleView(),
   }),
   // Команды, которые меняют приложение: /refresh, /key, /on, /off.
   refresh: () => trigger('команда /refresh'),
@@ -164,10 +174,9 @@ const commands = new BotCommands({
 });
 
 function log(...args) {
-  const d = new Date();
-  const p = n => String(n).padStart(2, '0');
-  const ts = `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
-  console.log('[' + ts + ']', ...args);
+  // Время в журнале — всегда по Москве, даже если хост работает в другом поясе:
+  // так строки про 08:00 и 20:00 нельзя перепутать с местным временем.
+  console.log('[' + moscowClock(Date.now()) + ']', ...args);
 }
 
 function broadcast(type, data) {
@@ -179,22 +188,126 @@ function broadcast(type, data) {
 
 function view() {
   const search = currentSearch();
-  return { ok: true, snapshot, state, keyword: search.label, search, alerts: alerts.status(), commands: commands.status() };
+  return {
+    ok: true, snapshot, state, keyword: search.label, search,
+    alerts: alerts.status(), commands: commands.status(), schedule: currentScheduleView(),
+  };
 }
 
-async function trigger(reason) {
+// Объект schedule для /status, /health и страницы. nextAt здесь — ровно то же
+// значение, что state.nextRefreshAt (во время сканирования оба null).
+function currentScheduleView() {
+  return scheduleView({
+    state: scheduleState,
+    nextAt: state.nextRefreshAt,
+    nextKind: schedulePlan && state.nextRefreshAt !== null ? schedulePlan.kind : null,
+    refreshing: state.refreshing,
+  });
+}
+
+function saveScheduleState() {
+  saveJson(SCHEDULE_STATE_FILE, scheduleState);
+}
+
+// Запуск по расписанию: 08:00, догон в окне или повтор после ошибки.
+// Вне окна 08:00–20:00 МСК не запускаем ничего: если таймер «проснулся» после
+// 20:00 (сон/нагрузка), просто планируем завтрашние 08:00.
+function runScheduled(kind) {
+  const now = Date.now();
+  if (!isInWindow(now)) {
+    scheduleNext();
+    return;
+  }
+  let reason;
+  if (kind === 'retry') {
+    reason = 'повтор после ошибки';
+  } else {
+    const dailyAt = moscowAt(moscowDayKey(now), DAILY_AT);
+    // Плановый запуск в 08:00 или догон, если окно уже открыто давно.
+    reason = now - dailyAt > 5 * 60 * 1000 ? 'догон в окне 08:00–20:00' : 'автозапуск 08:00';
+  }
+  trigger(reason, { kind: kind === 'retry' ? 'retry' : 'auto' })
+    .catch(e => log('планировщик: ошибка запуска — ' + ((e && e.message) || e)));
+}
+
+// Пересчитать план по текущему времени и поставить таймер. allowImmediate —
+// для старта сервера: если окно открыто и сегодняшней проверки не было, догон
+// запускается сразу (а до 08:00 таймер просто ждёт 08:00).
+function scheduleNext({ allowImmediate = false } = {}) {
+  clearTimeout(timer);
+  timer = null;
+  if (state.refreshing) {
+    schedulePlan = null;
+    state.nextRefreshAt = null;
+    return null;
+  }
+  const now = Date.now();
+  const plan = planNextRun({ now, state: scheduleState });
+  if (plan.nextAt <= now && allowImmediate) {
+    schedulePlan = null;
+    state.nextRefreshAt = null;
+    runScheduled(plan.nextKind);
+    return plan;
+  }
+  schedulePlan = { at: plan.nextAt, kind: plan.nextKind };
+  state.nextRefreshAt = plan.nextAt;
+  timer = setTimeout(onTimer, Math.max(0, plan.nextAt - now));
+  return plan;
+}
+
+// Таймер мог сработать позже назначенного (сон компьютера, нагрузка), поэтому
+// план каждый раз пересчитывается по фактическому времени, а не берётся готовым.
+function onTimer() {
+  timer = null;
+  if (state.refreshing) {
+    // Ручное обновление началось раньше таймера; после его завершения план
+    // пересчитает сам trigger().
+    schedulePlan = null;
+    state.nextRefreshAt = null;
+    return;
+  }
+  const now = Date.now();
+  const plan = planNextRun({ now, state: scheduleState });
+  if (plan.nextAt <= now) {
+    schedulePlan = null;
+    state.nextRefreshAt = null;
+    runScheduled(plan.nextKind);
+    return;
+  }
+  schedulePlan = { at: plan.nextAt, kind: plan.nextKind };
+  state.nextRefreshAt = plan.nextAt;
+  timer = setTimeout(onTimer, Math.max(0, plan.nextAt - now));
+}
+
+// kind: 'manual' (кнопка, /refresh), 'auto' (08:00 или догон), 'retry' (повтор).
+async function trigger(reason, { kind = 'manual' } = {}) {
   if (state.refreshing) return { ok: false, error: 'Обновление уже идёт' };
+  const startedAt = Date.now();
+  const automatic = kind === 'auto' || kind === 'retry';
+  if (automatic && !isInWindow(startedAt)) {
+    // Страховка: вне окна 08:00–20:00 МСК автозапуск не начинаем.
+    log('автозапуск отложен: вне окна 08:00–20:00 МСК');
+    scheduleNext();
+    return { ok: false, error: 'Автозапуск возможен только в окне 08:00–20:00 МСК' };
+  }
   const plan = currentSearch();
+  // Ручной запуск тоже отменяет стоящий таймер: после сканирования план
+  // пересчитается по новому состоянию (успех в окне закроет день и т. д.).
+  clearTimeout(timer);
+  timer = null;
+  schedulePlan = null;
   state.refreshing = true;
   state.error = null;
-  state.lastStartedAt = Date.now();
+  state.lastStartedAt = startedAt;
   state.progress = null;
   state.nextRefreshAt = null;
-  broadcast('refresh-start', { keyword: plan.label, search: plan, reason });
+  broadcast('refresh-start', { keyword: plan.label, search: plan, reason, schedule: currentScheduleView() });
   log('старт обновления:', reason, '| поиск:',
     plan.mode === 'topics' ? 'темы — ' + plan.label : '«' + plan.customQuery + '»');
+  let snap = null;
+  let failure = null;
   try {
-    const snap = await runRefresh({
+    snap = await runRefresh({
       search: plan,
       session,
       orgCache,
@@ -204,53 +317,59 @@ async function trigger(reason) {
         broadcast('progress', p);
       },
     });
+  } catch (e) {
+    failure = e;
+  }
+  const finishedAt = Date.now();
+
+  if (!failure) {
     snapshot = snap;
-    blockStreak = 0;
-    state.lastFinishedAt = Date.now();
-    state.nextRefreshAt = Date.now() + REFRESH_EVERY_MS;
-    // Сначала снимаем признак сканирования, потом шлём снимок: иначе страница
-    // получит snapshot с refreshing=true и до следующего запроса данных будет
-    // показывать «сканирую ЕИС…» и полосу прогресса, хотя всё уже готово.
+    state.lastFinishedAt = finishedAt;
+    scheduleState = applyScheduleSuccess(scheduleState, { now: finishedAt, startedAt, finishedAt, kind });
+    saveScheduleState();
+    // Сначала снимаем признак сканирования, потом считаем следующий запуск и шлём
+    // снимок: иначе страница получит snapshot с refreshing=true и до следующего
+    // запроса данных будет показывать «сканирую ЕИС…» и полосу прогресса, хотя
+    // всё уже готово. state.nextRefreshAt и schedule.nextAt уже согласованы.
     state.refreshing = false;
     state.progress = null;
-    broadcast('snapshot', { snapshot, state, alerts: alerts.status() });
+    scheduleNext();
+    broadcast('snapshot', { snapshot, state, alerts: alerts.status(), schedule: currentScheduleView() });
     log(`снимок обновлён: ${snapshot.matched} из ${snapshot.scanned} (${Math.round(snapshot.durationMs / 1000)} с)`);
     // Новые закупки — в Telegram. Не ждём отправку: страница не должна зависать из-за мессенджера.
     alerts.runCycle(snapshot).catch(e => log('Telegram: ошибка отправки — ' + ((e && e.message) || e)));
-  } catch (e) {
-    const blocked = e && e.code === 'BLOCKED';
-    state.error = String((e && e.message) || e);
-    let retryMs = RETRY_MS;
-    if (blocked) {
-      const min = BLOCK_COOLDOWN_MIN[Math.min(blockStreak, BLOCK_COOLDOWN_MIN.length - 1)];
-      blockStreak++;
-      retryMs = min * 60 * 1000;
-      log(`ЕИС временно блокирует запросы (попытка ${blockStreak}) — следующая через ${min} мин.`);
-      log('подсказка: если это повторяется на чужом сервере, адрес площадки попал под фильтр ЕИС — нужен российский IP или прокси (README, «Работа на сервере»).');
-    } else {
-      // «fetch failed» на хостинге почти всегда значит не сбой приложения,
-      // а то, что площадка не пускает к ЕИС. Говорим об этом в /status прямо.
-      if (isNetworkError(state.error)) state.error += NETWORK_HINT;
-      log('ОШИБКА обновления:', state.error);
-    }
-    state.nextRefreshAt = Date.now() + retryMs;
-    state.refreshing = false;
-    state.progress = null;
-    broadcast('refresh-error', { message: state.error, nextRefreshAt: state.nextRefreshAt, blocked });
-    // сессия могла «протухнуть» — начнём следующую с чистого листа
-    session = createSession();
-  } finally {
-    state.refreshing = false;
-    state.progress = null;
-    schedule(state.nextRefreshAt ? state.nextRefreshAt - Date.now() : REFRESH_EVERY_MS);
+    return { ok: true };
   }
-  return { ok: true };
-}
 
-function schedule(ms) {
-  clearTimeout(timer);
-  const delay = Math.max(5_000, ms);
-  timer = setTimeout(() => trigger('таймер'), delay);
+  const blocked = failure && failure.code === 'BLOCKED';
+  state.error = String((failure && failure.message) || failure);
+  if (!blocked && isNetworkError(state.error)) state.error += NETWORK_HINT;
+  scheduleState = applyScheduleFailure(scheduleState, {
+    now: finishedAt, startedAt, finishedAt, kind, blocked, error: state.error,
+  });
+  saveScheduleState();
+  state.refreshing = false;
+  state.progress = null;
+  scheduleNext();
+  if (blocked) {
+    const mins = scheduleState.retryAt ? Math.max(1, Math.round((scheduleState.retryAt - finishedAt) / 60000)) : null;
+    const attempt = scheduleState.retryStreak > 0 ? ` (попытка ${scheduleState.retryStreak})` : '';
+    log(`ЕИС временно блокирует запросы${attempt} — `
+      + (mins
+        ? `следующая через ${mins} мин (${formatMoscow(scheduleState.retryAt)} МСК).`
+        : `следующая проверка: ${formatMoscow(state.nextRefreshAt)} МСК.`));
+    log('подсказка: если это повторяется на чужом сервере, адрес площадки попал под фильтр ЕИС — нужен российский IP или прокси (README, «Работа на сервере»).');
+  } else {
+    // «fetch failed» на хостинге почти всегда значит не сбой приложения,
+    // а то, что площадка не пускает к ЕИС. Говорим об этом в /status прямо.
+    log('ОШИБКА обновления:', state.error);
+    if (scheduleState.retryAt) log(`повтор проверки: ${formatMoscow(scheduleState.retryAt)} МСК`);
+    else log(`автоповторов нет — следующая проверка: ${formatMoscow(state.nextRefreshAt)} МСК`);
+  }
+  broadcast('refresh-error', { message: state.error, nextRefreshAt: state.nextRefreshAt, blocked, schedule: currentScheduleView() });
+  // сессия могла «протухнуть» — начнём следующую с чистого листа
+  session = createSession();
+  return { ok: true };
 }
 
 function readBody(req, limit = 4096) {
@@ -328,6 +447,10 @@ async function handler(req, res) {
       tz: TZ_NAME,
       refreshing: !!state.refreshing,
       lastFinishedAt: state.lastFinishedAt || null,
+      // Ближайшее автосканирование/повтор и сведения о расписании. Секретов
+      // здесь нет: только время, вид запуска, ошибка и факт дневной проверки.
+      nextRefreshAt: state.nextRefreshAt,
+      schedule: currentScheduleView(),
     });
   }
 
@@ -364,7 +487,7 @@ async function handler(req, res) {
       'X-Accel-Buffering': 'no',
     });
     res.write(': подключено\n\n');
-    res.write(`event: snapshot\ndata: ${JSON.stringify({ snapshot, state, alerts: alerts.status() })}\n\n`);
+    res.write(`event: snapshot\ndata: ${JSON.stringify({ snapshot, state, alerts: alerts.status(), schedule: currentScheduleView() })}\n\n`);
     clients.add(res);
     req.on('close', () => clients.delete(res));
     return;
@@ -506,7 +629,21 @@ function start(port, attempt = 0) {
       console.log(`  слушает ${BIND_HOST}:${port} — так страницу видит прокси площадки`);
       console.log('  настройки (токен, привязка чата) по-прежнему меняются только командами бота');
     }
-    console.log(`  обновление данных ЕИС: каждые ${Math.round(REFRESH_EVERY_MS / 60000)} мин. Ctrl+C — остановить`);
+    console.log('  ' + SCHEDULE_SUMMARY + '. Ctrl+C — остановить');
+    // Что планировщик сделает при старте: до 08:00 назначит 08:00, в окне —
+    // догон (если сегодняшней проверки ещё не было), после 20:00 — завтра 08:00.
+    {
+      const startupNow = Date.now();
+      const startupPlan = planNextRun({ now: startupNow, state: scheduleState });
+      console.log('  следующее автосканирование: ' + describeNextRun(startupPlan, { now: startupNow }));
+    }
+    if (scheduleState.lastDailyScanAt) {
+      const lastAt = Date.parse(scheduleState.lastDailyScanAt);
+      const lastSrc = scheduleState.lastDailyScanSource === 'manual'
+        ? ' (вручную)'
+        : (scheduleState.lastDailyScanSource === 'auto' ? ' (автозапуск)' : '');
+      console.log('  последняя дневная проверка: ' + formatMoscow(lastAt) + ' МСК' + lastSrc);
+    }
     if (settingsMigrated) console.log('  прежний поисковый запрос заменён тремя темами (вернуть свой запрос — /key, темы — /topics)');
     const ast = alerts.status();
     console.log(ast.configured
@@ -551,7 +688,10 @@ function start(port, attempt = 0) {
     // Команды бота: long polling getUpdates. Отдельный цикл, чтобы ЕИС и Telegram
     // не мешали друг другу.
     commands.start();
-    setTimeout(() => trigger('запуск'), 1200);
+    // Вместо прежнего немедленного запуска при старте — планировщик: до 08:00 он
+    // назначит 08:00, в окне сделает один догон (если сегодняшней проверки не
+    // было), после 20:00 — завтра 08:00. Ручные запуски работают как раньше.
+    scheduleNext({ allowImmediate: true });
   });
 }
 

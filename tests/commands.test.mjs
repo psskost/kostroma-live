@@ -1,17 +1,20 @@
 // Проверки команд бота в Telegram: разбор сообщений, тексты ответов и опрос
 // getUpdates. Сеть не используется — клиент подменяется заглушкой.
 import assert from 'node:assert/strict';
-import { parseCommand, BotCommands, COMMANDS_FILE, ALLOWED_UPDATES, cleanKeyword } from '../lib/commands.mjs';
+import { parseCommand, BotCommands, COMMANDS_FILE, ALLOWED_UPDATES, BOT_MENU, cleanKeyword } from '../lib/commands.mjs';
 import {
   buildDeadlineMessages,
   buildHelpMessage,
   buildListMessages,
   buildNoDataMessage,
   buildRegionMenuMessage,
+  buildStatusMessage,
   buildUnknownCommandMessage,
+  formatMskDateTime,
   formatUptime,
   pickByDeadline,
   regionFilterFromText,
+  validateTelegramHtml,
 } from '../lib/notify.mjs';
 import { mergeCandidates } from '../lib/alerts.mjs';
 
@@ -310,10 +313,18 @@ await test('длинный перечень сроков режется по л�
   }
   const msgs = buildDeadlineMessages(items, { now: NOW, days: 1, kind: 'today' });
   assert.ok(msgs.length > 1, 'должно получиться несколько сообщений');
-  for (const m of msgs) assert.ok(m.text.length <= 4096, 'сообщение длиннее лимита');
+  for (const m of msgs) {
+    assert.ok(m.text.length <= 4096, 'сообщение длиннее лимита');
+    const v = validateTelegramHtml(m.text);
+    assert.ok(v.ok, 'обрезка сломала HTML: ' + v.errors.join('; '));
+  }
   const all = msgs.map(m => m.text).join('\n');
   for (let i = 1; i <= 40; i++) assert.match(all, new RegExp('№' + i + '\\b'));
   assert.match(msgs[1].text, /Сроки · продолжение/);
+  // Кнопки областей и режимов — только под последним сообщением.
+  assert.equal(msgs[msgs.length - 1].replyMarkup != null, true);
+  assert.equal(msgs[0].replyMarkup, undefined);
+  assert.match(all, /\n━━━━━━━━━━━━━━━\n\n2\. <b>/);
 });
 
 await test('справка перечисляет команды, пустые данные и неизвестная команда — разные ответы', () => {
@@ -397,6 +408,7 @@ await test('список и сроки фильтруются по област�
   assert.match(menu.text, /Закупки по областям/);
   assert.match(menu.text, /Сейчас в списке 4 закупки/);
   assert.deepEqual(menu.replyMarkup.inline_keyboard.flat().map(b => b.callback_data), [
+    'nav:list:all', 'nav:today:all', 'nav:week:all',
     'reg:list:all', 'reg:list:kostroma', 'reg:list:yaroslavl', 'reg:list:ivanovo',
   ]);
 });
@@ -454,6 +466,49 @@ await test('неизвестная кнопка не роняет опрос и 
   assert.equal(p.bot.status().stats.foreign, 0);
 });
 
+await test('кнопка режима переключает список и сохраняет выбранную область', async () => {
+  const p = await readyPoller({});
+  p.store.pending.push(callbackUpdate(555, 'nav:today:kostroma', { updateId: 954, callbackId: 'cb5' }));
+  const r = await p.bot.pollOnce({ timeout: 0 });
+  assert.equal(r.handled, 1);
+  // Всплывающая подсказка говорит и область, и режим.
+  assert.match(p.store.answers[0].text, /Костромская область/);
+  assert.match(p.store.answers[0].text, /сегодня и завтра/);
+  assert.equal(p.store.sent.length, 1);
+  assert.match(p.store.sent[0].text, /Сроки · сегодня и завтра · Костромская область/);
+  assert.match(p.store.sent[0].text, /Ремонт дороги/);
+  assert.doesNotMatch(p.store.sent[0].text, /Ремонт моста/);
+  const buttons = p.store.sent[0].replyMarkup.inline_keyboard.flat();
+  // Выбранный режим и выбранная область отмечены галочкой.
+  assert.equal(buttons.find(b => b.callback_data === 'nav:today:kostroma').text, '✓ ⏳ Сегодня');
+  assert.equal(buttons.find(b => b.callback_data === 'reg:today:kostroma').text, '✓ Кострома (1)');
+  assert.equal(buttons.find(b => b.callback_data === 'nav:list:kostroma').text, '📋 Сейчас');
+  const v = validateTelegramHtml(p.store.sent[0].text);
+  assert.ok(v.ok, v.errors.join('; '));
+});
+
+await test('кнопка режима из чужого чата не показывает закупки', async () => {
+  const p = await readyPoller({});
+  p.store.pending.push(callbackUpdate(999, 'nav:today:all', { updateId: 955, callbackId: 'cb6' }));
+  const r = await p.bot.pollOnce({ timeout: 0 });
+  assert.equal(r.handled, 0);
+  assert.equal(p.store.sent.length, 0);
+  assert.equal(p.store.answers.length, 1);
+  assert.match(p.store.answers[0].text, /личный бот/);
+  assert.equal(p.bot.status().stats.foreign, 1);
+});
+
+await test('/region с непонятной областью показывает предупреждение цитатой и кнопки', async () => {
+  const p = await readyPoller({});
+  p.store.pending.push(update(555, '/region Москва', 956));
+  await p.bot.pollOnce({ timeout: 0 });
+  const text = p.store.sent[0].text;
+  assert.match(text, /<blockquote>⚠️ Не понял область «москва»\. Выберите кнопкой ниже\.<\/blockquote>/);
+  assert.match(text, /Закупки по областям/);
+  assert.ok(p.store.sent[0].replyMarkup.inline_keyboard.flat().some(b => b.callback_data === 'reg:list:kostroma'));
+  assert.ok(validateTelegramHtml(text).ok);
+});
+
 await test('/region показывает кнопки, а /region Кострома — только Костромскую', async () => {
   const p = await readyPoller({});
   p.store.pending.push(update(555, '/region', 960));
@@ -463,6 +518,7 @@ await test('/region показывает кнопки, а /region Костром
   assert.match(p.store.sent[0].text, /Сейчас в списке 4 закупки/);
   let buttons = p.store.sent[0].replyMarkup.inline_keyboard.flat();
   assert.deepEqual(buttons.map(b => b.callback_data), [
+    'nav:list:all', 'nav:today:all', 'nav:week:all',
     'reg:list:all', 'reg:list:kostroma', 'reg:list:yaroslavl', 'reg:list:ivanovo',
   ]);
   p.store.pending.push(update(555, '/region Кострома', 961));
@@ -676,7 +732,25 @@ await test('меню команд ставится один раз — Telegram 
   await p.bot.pollOnce({ timeout: 0 });
   await p.bot.pollOnce({ timeout: 0 });
   assert.equal(p.store.menus.length, 1, 'меню не должно переставляться каждый цикл');
-  assert.deepEqual(p.store.menus[0].map(c => c.command), ['list', 'today', 'week', 'region', 'status', 'refresh', 'key', 'topics', 'on', 'off', 'help']);
+  // Логичный порядок: старт и списки → поиск → управление → справка.
+  assert.deepEqual(p.store.menus[0].map(c => c.command), [
+    'start', 'list', 'today', 'week', 'region', 'status', 'refresh', 'key', 'topics', 'on', 'off', 'help',
+  ]);
+});
+
+await test('меню команд: понятные описания без дублей, /start на первом месте', () => {
+  assert.equal(BOT_MENU[0].command, 'start');
+  const commands = BOT_MENU.map(c => c.command);
+  assert.equal(new Set(commands).size, commands.length, 'команды не должны повторяться');
+  for (const c of BOT_MENU) {
+    assert.ok(c.description && c.description.length >= 8, 'у /' + c.command + ' должно быть понятное описание');
+    assert.ok(c.description.length <= 256, 'описание /' + c.command + ' длиннее лимита Telegram');
+  }
+  // Каждая команда меню реально обрабатывается (кроме /start — он ведёт в справку).
+  for (const c of BOT_MENU) {
+    const parsed = parseCommand('/' + c.command);
+    assert.ok(parsed && parsed.name, 'команда меню /' + c.command + ' не распознаётся');
+  }
 });
 
 await test('409 «опрос занят другой копией» объясняется по-человечески', () => {
@@ -739,7 +813,9 @@ await test('/status рассказывает про запрос, сканиро
   assert.match(text, /В списке: 4 закупки/);
   assert.match(text, /просмотрено в ЕИС 120/);
   assert.match(text, /Последнее сканирование: 13\.12\.2026 09:59, заняло 41 с/);
-  assert.match(text, /Следующее сканирование: через 12 мин\./);
+  // Без runtime.schedule — fallback на nextRefreshAt + текст про ежедневное расписание.
+  assert.match(text, /<b>🗓 Расписание<\/b>\nРаз в сутки: автозапуск в 08:00 МСК · окно 08:00–20:00 МСК\./);
+  assert.match(text, /Следующее сканирование: \d{2}\.\d{2}\.\d{4} \d{2}:\d{2} МСК \(через 12 мин\.\)\./);
   assert.match(text, /Уведомления о новых: включены/);
   // без сведений о хосте строка «Сервер:» не появляется (тесты и заглушки)
   assert.doesNotMatch(text, /Сервер:/);
@@ -786,12 +862,98 @@ await test('/status оформлен по разделам: заголовки, 
   assert.match(text, /<b>🔎 Поиск<\/b>\n/);
   assert.match(text, /<b>📦 Данные ЕИС<\/b>\n/);
   assert.match(text, /<b>⏱ Сканирование<\/b>\n/);
+  assert.match(text, /<b>🗓 Расписание<\/b>\n/);
   assert.match(text, /<b>🔔 Уведомления<\/b>\n/);
   assert.match(text, /<b>🖥 Сервер<\/b>\n/);
   assert.match(text, /━━━━━━━━━━━━━━━\n/);
   assert.match(text, /<blockquote>Ошибка сканирования: ЕИС не отдал страницу/);
-  assert.match(text, /<\/blockquote>\n\n<b>🔔 Уведомления<\/b>/);
+  assert.match(text, /<\/blockquote>\n\n<b>🗓 Расписание<\/b>/);
+  // Даже без runtime.schedule есть текст про ежедневное расписание.
+  assert.match(text, /<b>🗓 Расписание<\/b>\nРаз в сутки: автозапуск в 08:00 МСК · окно 08:00–20:00 МСК\./);
   assert.match(text, /<i>\/list · \/today · \/week · \/refresh · \/help<\/i>$/);
+  const v = validateTelegramHtml(text);
+  assert.ok(v.ok, 'HTML /status должен быть валидным: ' + v.errors.join('; '));
+});
+
+await test('/status показывает расписание: раз в сутки 08:00–20:00 МСК, следующее автосканирование и последнюю дневную проверку', () => {
+  // Моменты заданы в UTC: 10:00 МСК = 07:00 UTC, 10:45 МСК = 07:45 UTC.
+  const now = Date.UTC(2026, 11, 13, 7, 0);
+  const nextAt = Date.UTC(2026, 11, 13, 7, 45);
+  const lastDaily = new Date(Date.UTC(2026, 11, 13, 6, 55)).toISOString(); // 09:55 МСК
+  const schedule = {
+    timeZone: 'Europe/Moscow', dailyAt: '08:00', windowStart: '08:00', windowEnd: '20:00',
+    lastDailyScanAt: lastDaily, lastDailyScanSource: 'auto', lastAutoScanAt: lastDaily,
+    nextAt, nextKind: 'auto', retrying: false, lastError: null,
+  };
+  const text = buildStatusMessage({
+    keyword: SNAP.keyword,
+    snapshot: SNAP,
+    runtime: { refreshing: false, error: null, nextRefreshAt: nextAt, keyword: SNAP.keyword, schedule },
+    alerts: { configured: true, enabled: true, queued: 0, target: { title: 'Павел' }, lastError: null },
+    commands: { running: true },
+    now,
+  }).text;
+  assert.match(text, /<b>🗓 Расписание<\/b>\n/);
+  // «Раз в сутки, 08:00–20:00 МСК» и время следующего запуска — строго по Москве.
+  assert.match(text, /Раз в сутки: автозапуск в 08:00 МСК · окно 08:00–20:00 МСК\./);
+  assert.match(text, /Следующее автосканирование: 13\.12\.2026 10:45 МСК \(через 45 мин\.\)\./);
+  assert.match(text, /Последняя дневная проверка: 13\.12\.2026 09:55 МСК \(авто\)\./);
+  assert.doesNotMatch(text, /Последний автозапуск:/, 'тот же автозапуск не дублируется отдельной строкой');
+  assert.match(text, /<i>статус на 13\.12\.2026 10:00 МСК<\/i>/);
+  const v = validateTelegramHtml(text);
+  assert.ok(v.ok, 'HTML /status должен быть валидным: ' + v.errors.join('; '));
+});
+
+await test('/status показывает повтор после ошибки и ручную дневную проверку', () => {
+  const now = Date.UTC(2026, 11, 13, 9, 0); // 12:00 МСК
+  const nextAt = Date.UTC(2026, 11, 13, 9, 30); // 12:30 МСК
+  const lastDaily = new Date(Date.UTC(2026, 11, 13, 7, 10)).toISOString(); // 10:10 МСК, вручную
+  const lastAuto = new Date(Date.UTC(2026, 11, 12, 5, 0)).toISOString(); // 12.12 08:00 МСК
+  const schedule = {
+    timeZone: 'Europe/Moscow', dailyAt: '08:00', windowStart: '08:00', windowEnd: '20:00',
+    lastDailyScanAt: lastDaily, lastDailyScanSource: 'manual', lastAutoScanAt: lastAuto,
+    nextAt, nextKind: 'retry', retrying: true, lastError: 'ЕИС не отвечает',
+  };
+  const text = buildStatusMessage({
+    keyword: SNAP.keyword,
+    snapshot: SNAP,
+    runtime: { refreshing: false, error: null, nextRefreshAt: nextAt, keyword: SNAP.keyword, schedule },
+    now,
+  }).text;
+  assert.match(text, /Повтор после ошибки: 13\.12\.2026 12:30 МСК \(через 30 мин\.\)\./);
+  assert.match(text, /Последняя дневная проверка: 13\.12\.2026 10:10 МСК \(вручную\)\./);
+  assert.match(text, /Последний автозапуск: 12\.12\.2026 08:00 МСК\./);
+  // Ошибка берётся из расписания, если rt.error не передан, и показывается цитатой.
+  assert.match(text, /<blockquote>Ошибка сканирования: ЕИС не отвечает<\/blockquote>/);
+  assert.ok(validateTelegramHtml(text).ok);
+});
+
+await test('/status честно говорит, что дневной проверки ещё не было', () => {
+  const now = Date.UTC(2026, 11, 13, 4, 0); // 07:00 МСК — окно ещё не открылось
+  const nextAt = Date.UTC(2026, 11, 13, 5, 0); // 08:00 МСК
+  const schedule = {
+    timeZone: 'Europe/Moscow', dailyAt: '08:00', windowStart: '08:00', windowEnd: '20:00',
+    lastDailyScanAt: null, lastDailyScanSource: null, lastAutoScanAt: null,
+    nextAt, nextKind: 'auto', retrying: false, lastError: null,
+  };
+  const text = buildStatusMessage({
+    keyword: SNAP.keyword,
+    snapshot: SNAP,
+    runtime: { refreshing: false, error: null, nextRefreshAt: nextAt, keyword: SNAP.keyword, schedule },
+    now,
+  }).text;
+  assert.match(text, /Следующее автосканирование: 13\.12\.2026 08:00 МСК \(через 60 мин\.\)\./);
+  assert.match(text, /Дневная проверка ещё не выполнялась\./);
+  assert.doesNotMatch(text, /Последняя дневная проверка:/);
+  assert.ok(validateTelegramHtml(text).ok);
+});
+
+await test('formatMskDateTime: время по Москве независимо от TZ хоста', () => {
+  assert.equal(formatMskDateTime(Date.UTC(2026, 11, 13, 7, 12)), '13.12.2026 10:12');
+  assert.equal(formatMskDateTime(Date.UTC(2026, 11, 13, 21, 5)), '14.12.2026 00:05');
+  assert.equal(formatMskDateTime('2026-12-13T06:55:00.000Z'), '13.12.2026 09:55');
+  assert.equal(formatMskDateTime(null), '');
+  assert.equal(formatMskDateTime('не дата'), '');
 });
 
 await test('formatUptime: минуты, часы, дни', () => {
@@ -1003,6 +1165,27 @@ await test('не удалось переключить уведомления �
   await p.bot.pollOnce({ timeout: 0 });
   assert.match(p.store.sent[0].text, /Не получилось/);
   assert.match(p.store.sent[0].text, /Чат не выбран/);
+});
+
+await test('все ответы бота — валидный Telegram HTML со структурой и в пределах лимита', async () => {
+  const p = await readyPoller({});
+  const commands = [
+    '/help', '/list', '/today', '/week', '/region', '/region Кострома', '/region Москва',
+    '/status', '/key', '/key ремонт тротуаров', '/topics', '/on', '/off', '/refresh', '/foo',
+  ];
+  let id = 3000;
+  for (const cmd of commands) {
+    p.store.pending.push(update(555, cmd, id++));
+    await p.bot.pollOnce({ timeout: 0 });
+  }
+  assert.ok(p.store.sent.length >= commands.length, 'на каждую команду должен быть ответ');
+  for (const m of p.store.sent) {
+    const v = validateTelegramHtml(m.text);
+    assert.ok(v.ok, 'невалидный HTML: ' + v.errors.join('; ') + ' :: ' + m.text.slice(0, 120));
+    assert.ok(m.text.length <= 4096, 'сообщение длиннее лимита: ' + m.text.length);
+    assert.match(m.text, /<b>/, 'нет жирного заголовка/подписи');
+    assert.match(m.text, /<i>|<blockquote>/, 'нет курсива/цитаты');
+  }
 });
 
 // ── итог ──────────────────────────────────────────────────────────────────────

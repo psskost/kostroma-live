@@ -7,7 +7,7 @@ import {
 } from '../lib/ai.mjs';
 import { adjustFullAiResult, finalizeFullSelectionItem } from '../lib/full-selection.mjs';
 import { collectFullAiCandidates, runFullSelection } from '../lib/refresh.mjs';
-import { buildPurchaseMessage, buildListMessages, buildStatusMessage } from '../lib/notify.mjs';
+import { buildPurchaseMessage, buildListMessages, buildStatusMessage, validateTelegramHtml } from '../lib/notify.mjs';
 
 let passed = 0;
 let failed = 0;
@@ -571,6 +571,10 @@ await test('Telegram: предупреждения ИИ в сообщениях,
   assert.match(msg.text, /&lt;b&gt;/, 'причина ИИ экранируется');
   assert.ok(!msg.text.includes('<b>реставрация'), 'HTML из ответа модели не попадает в разметку');
   assert.ok(msg.text.length <= 4096);
+  // Вердикт ИИ выделен цитатой, а не сливается с остальным текстом.
+  assert.match(msg.text, /<blockquote>🤖 <i>ИИ: не наша \(90%\) — реставрация &lt;b&gt;<\/i><\/blockquote>/);
+  const msgHtml = validateTelegramHtml(msg.text);
+  assert.ok(msgHtml.ok, 'сообщение с ИИ — валидный HTML: ' + msgHtml.errors.join('; '));
 
   const keep = { ...base, ai: { relevant: true, confidence: 0.95, reason: 'по теме', suggested: 'keep' } };
   assert.doesNotMatch(buildPurchaseMessage(keep, { now }).text, /ИИ:/);
@@ -578,6 +582,9 @@ await test('Telegram: предупреждения ИИ в сообщениях,
   const check = { ...base, ai: { relevant: true, confidence: 0.6, reason: 'нужно проверить', suggested: 'check' } };
   const list = buildListMessages([check], { search: { mode: 'topics', topics: ['roads'] }, now })[0].text;
   assert.match(list, /ИИ: проверить \(60%\) — нужно проверить/);
+  assert.match(list, /<blockquote>🤖 <i>ИИ: проверить \(60%\) — нужно проверить<\/i><\/blockquote>/);
+  const listHtml = validateTelegramHtml(list);
+  assert.ok(listHtml.ok, 'список с ИИ — валидный HTML: ' + listHtml.errors.join('; '));
 });
 
 await test('Telegram: /status показывает сводку ИИ и ошибку, не ломая старые сообщения', () => {
@@ -606,6 +613,11 @@ await test('Telegram: /status показывает сводку ИИ и ошиб
   assert.match(text, /В списке: 1 закупка/);
   assert.match(text, /ИИ-проверка \(рекомендации\): в основном списке наша 1 · проверить 2 · не наша 3\./);
   assert.match(text, /ИИ: ошибка — ошибка API/);
+  // Ошибка ИИ — цитатой; всё сообщение — валидный HTML с разделом расписания.
+  assert.match(text, /<blockquote>⚠️ ИИ: ошибка — ошибка API<\/blockquote>/);
+  assert.match(text, /<b>🗓 Расписание<\/b>\n/);
+  const html = validateTelegramHtml(text);
+  assert.ok(html.ok, 'HTML /status с ИИ — валидный: ' + html.errors.join('; '));
 
   const offText = buildStatusMessage({
     keyword: 'запрос',
@@ -658,6 +670,9 @@ await test('Telegram: /status в режиме фильтра показывае�
   assert.match(text, /ИИ-проверка \(фильтр\): скрыто «не наша» — 3 \(на проверке ещё 1\); в основном списке 4: наша 1 · проверить 2 · без оценки 1\./);
   assert.doesNotMatch(text, /ИИ-проверка \(рекомендации\)/);
   assert.match(text, /ИИ: ошибка — ошибка API/);
+  assert.match(text, /<blockquote>⚠️ ИИ: ошибка — ошибка API<\/blockquote>/);
+  const html = validateTelegramHtml(text);
+  assert.ok(html.ok, 'HTML /status в режиме фильтра — валидный: ' + html.errors.join('; '));
 });
 
 await test('полный режим: промпт и вход ИИ (регион, Кострома, поисковые темы; без цены и ссылки)', () => {
@@ -967,7 +982,10 @@ await test('Telegram в полном режиме показывает верд�
     region: 'kostroma', regionTitle: 'Костромская область', topics: ['roads'], topicTitles: ['Дороги'],
   };
   const keep = { ...base, ai: { relevant: true, confidence: 0.95, reason: 'ремонт дороги', suggested: 'keep', mode: 'full' } };
-  assert.match(buildPurchaseMessage(keep, { now }).text, /ИИ: наша \(95%\) — ремонт дороги/);
+  const keepMsg = buildPurchaseMessage(keep, { now });
+  assert.match(keepMsg.text, /ИИ: наша \(95%\) — ремонт дороги/);
+  assert.match(keepMsg.text, /<blockquote>🤖 <i>ИИ: наша \(95%\) — ремонт дороги<\/i><\/blockquote>/);
+  assert.equal(validateTelegramHtml(keepMsg.text).ok, true);
   assert.doesNotMatch(buildPurchaseMessage({ ...base, ai: { ...keep.ai, mode: undefined } }, { now }).text, /ИИ:/);
 
   const search = { mode: 'topics', topics: ['roads', 'improvement', 'winter'] };
@@ -992,6 +1010,9 @@ await test('Telegram в полном режиме показывает верд�
   assert.match(text, /В списке: 2 закупки/);
   assert.match(text, /ИИ-отбор \(DeepSeek\): проверено 3 из 3 — наша 1 · проверить 1 · не наша 1; в списке 2\./);
   assert.match(text, /Скрытые «не наша» — в блоке «Скрыто ИИ» на странице\./);
+  assert.match(text, /<b>🗓 Расписание<\/b>\n/);
+  const html = validateTelegramHtml(text);
+  assert.ok(html.ok, 'HTML /status в полном отборе — валидный: ' + html.errors.join('; '));
 });
 
 await test('версия промпта и имя файла кэша заданы', () => {

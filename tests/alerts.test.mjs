@@ -17,6 +17,7 @@ import {
   buildListMessages,
   buildPurchaseMessage,
   buildTestMessage,
+  clipText,
   daysLeft,
   escapeHtml,
   formatPrice,
@@ -24,6 +25,7 @@ import {
   markSent,
   pickNew,
   pruneSent,
+  validateTelegramHtml,
 } from '../lib/notify.mjs';
 import { Alerts, candidateFromUpdate } from '../lib/alerts.mjs';
 
@@ -182,6 +184,94 @@ await test('очень длинное название не выходит за 
   assert.ok(msg.text.length <= 4096, 'текст ' + msg.text.length);
 });
 
+await test('сообщение о закупке оформлено блоками: подписи, разделитель, цитата ИИ, поиск', () => {
+  const now = new Date(2026, 11, 13, 10, 0, 0).getTime();
+  const item = {
+    num: '0123456789', law: '44-ФЗ',
+    object: 'Капитальный ремонт автомобильной дороги <Степаново — Буй>',
+    customer: 'ОГКУ «Костромаавтодор»', price: 162_600_000, deadline: '25.12.2026',
+    link: 'https://zakupki.gov.ru/notice/0123456789',
+    region: 'kostroma', regionTitle: 'Костромская область',
+    topics: ['roads'], topicTitles: ['Дороги'],
+    ai: { relevant: false, confidence: 0.9, reason: 'реставрация', suggested: 'drop' },
+  };
+  const msg = buildPurchaseMessage(item, { now, keyword: 'ремонт автомобильных дорог' });
+  // Заголовок с эмодзи и жирным, подзаголовок курсивом, разделитель.
+  assert.match(msg.text, /^<b>🆕 Новая закупка · Костромская область<\/b>\n<i>Тема: Дороги · 44-ФЗ · № 0123456789<\/i>\n/);
+  assert.match(msg.text, /\n━━━━━━━━━━━━━━━\n\n/);
+  // У каждого блока — своя жирная подпись, значение с новой строки.
+  assert.match(msg.text, /\n<b>Объект<\/b>\nКапитальный ремонт/);
+  assert.match(msg.text, /\n<b>Заказчик<\/b>\nОГКУ «Костромаавтодор»/);
+  assert.match(msg.text, /\n<b>НМЦК<\/b>\n162,6 млн ₽/);
+  assert.match(msg.text, /\n<b>Подача заявок<\/b>\nдо 25\.12\.2026 \(осталось 12 дн\.\)/);
+  // Вердикт ИИ — отдельной цитатой, поиск — отдельным блоком курсивом.
+  assert.match(msg.text, /\n<blockquote>🤖 <i>ИИ: не наша \(90%\) — реставрация<\/i><\/blockquote>\n/);
+  assert.match(msg.text, /\n<b>Поиск<\/b>\n<i>Запрос: «ремонт автомобильных дорог»<\/i>$/);
+  const v = validateTelegramHtml(msg.text);
+  assert.ok(v.ok, 'HTML должен быть валидным: ' + v.errors.join('; '));
+  assert.ok(msg.text.length <= 4096);
+});
+
+await test('все основные сообщения — валидный Telegram HTML со структурой', () => {
+  const now = new Date(2026, 11, 13, 10, 0, 0).getTime();
+  const search = { mode: 'topics', topics: ['roads', 'improvement', 'winter'] };
+  const dirty = 'Ремонт <script>alert("x")</script> & "кавычки" \'апостроф\'';
+  const item = {
+    num: 'D1', law: '44-ФЗ', object: dirty, customer: 'ООО <Ромашка> & Ко',
+    price: 1_500_000, deadline: '20.12.2026', link: 'https://x/d1?a=1&b="2"',
+    region: 'kostroma', regionTitle: 'Костромская область', topics: ['roads'], topicTitles: ['Дороги'],
+  };
+  const messages = [
+    ['закупка', buildPurchaseMessage(item, { now, search })],
+    ['приветствие', buildHelloMessage({ botName: '@bot', keyword: 'ремонт дорог', count: 4 })],
+    ['тест', buildTestMessage({ count: 4, keyword: 'ремонт дорог' })],
+    ['список', buildListMessages([item], { search, now })[0]],
+    ['сроки', buildDeadlineMessages([item], { search, now, days: 6, kind: 'week' })[0]],
+  ];
+  for (const [name, msg] of messages) {
+    const v = validateTelegramHtml(msg.text);
+    assert.ok(v.ok, name + ': невалидный HTML — ' + v.errors.join('; '));
+    assert.ok(msg.text.length <= 4096, name + ': длиннее лимита');
+    assert.match(msg.text, /<b>/, name + ': нет жирного заголовка');
+    assert.match(msg.text, /<i>|<blockquote>|━━━━━━━━━━━━━━━/, name + ': нет структуры (курсив/цитата/разделитель)');
+    assert.ok(!msg.text.includes('<script>'), name + ': HTML из данных не экранирован');
+  }
+  // Динамические данные экранированы, включая кавычки и амперсанд в ссылке.
+  const purchase = messages[0][1].text;
+  assert.match(purchase, /&lt;script&gt;/);
+  assert.match(purchase, /&lt;Ромашка&gt; &amp; Ко/);
+  // В кнопке ссылка передаётся как URL (без HTML-экранирования), а в тексте списка — в href.
+  assert.equal(messages[0][1].replyMarkup.inline_keyboard[0][0].url, item.link);
+  const list = messages[3][1].text;
+  assert.match(list, /href="https:\/\/x\/d1\?a=1&amp;b=&quot;2&quot;"/);
+  // Проверка валидатора: висячий тег и неподдерживаемый тег ловятся.
+  assert.equal(validateTelegramHtml('<b>без закрытия').ok, false);
+  assert.equal(validateTelegramHtml('<b>ok</b> <script>x</script>').ok, false);
+  assert.equal(validateTelegramHtml('<b>ok</b> & плохо').ok, false);
+});
+
+await test('обрезка длинного текста не оставляет висячих тегов и не рвёт сущности', () => {
+  const cases = [
+    '<b>' + 'x'.repeat(5000) + '</b>',
+    '<b><i>' + 'я'.repeat(5000) + '</i></b>',
+    '<blockquote>' + '😀'.repeat(3000) + '</blockquote>',
+    '<b>a &amp; b ' + '&lt;'.repeat(2000) + '</b>',
+    '<a href="https://x/' + 'q'.repeat(5000) + '">ссылка</a>',
+    '<b>' + '&amp;'.repeat(2000) + '</b>',
+  ];
+  for (const raw of cases) {
+    const out = clipText(raw);
+    assert.ok(out.length <= 4096, 'длина ' + out.length);
+    const v = validateTelegramHtml(out);
+    assert.ok(v.ok, 'после обрезки HTML сломан: ' + v.errors.join('; '));
+    assert.ok(out.endsWith('…') || out.includes('…'), 'обрезка должна быть видна');
+    // Суррогатная пара эмодзи не разрезана пополам.
+    assert.equal(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(out), false, 'разрезанный эмодзи');
+  }
+  // Короткий текст возвращается как есть.
+  assert.equal(clipText('<b>коротко</b>'), '<b>коротко</b>');
+});
+
 await test('срок подачи считается днями от сегодня', () => {
   const now = new Date(2026, 11, 13, 10, 0, 0).getTime();
   assert.equal(daysLeft('13.12.2026', now), 0);
@@ -201,10 +291,24 @@ await test('закупка с истёкшим сроком не отправл�
 await test('приветствие и тест объясняют, что произойдёт', () => {
   const hello = buildHelloMessage({ botName: '@kostroma_bot', keyword: 'ремонт дорог', count: 4 });
   assert.match(hello.text, /подключены/);
-  assert.match(hello.text, /4 закупок/);
+  assert.match(hello.text, /4 закупки/);
+  assert.match(hello.text, /<b>Что отслеживаю<\/b>\nЗакупки по запросу «ремонт дорог»/);
+  assert.match(hello.text, /━━━━━━━━━━━━━━━\n\n<b>Что отслеживаю<\/b>/);
+  assert.equal(validateTelegramHtml(hello.text).ok, true);
   const test = buildTestMessage({ count: 4, keyword: 'ремонт дорог' });
   assert.match(test.text, /Проверка связи/);
   assert.match(test.text, /Telegram/);
+  assert.match(test.text, /<b>Поиск<\/b>\nЗапрос: «ремонт дорог»\./);
+  assert.equal(validateTelegramHtml(test.text).ok, true);
+});
+
+await test('приветствие в режиме тем напоминает про три темы и зимнее ограничение', () => {
+  const search = { mode: 'topics', topics: ['roads', 'improvement', 'winter'] };
+  const hello = buildHelloMessage({ botName: '@kostroma_bot', search, count: 2 });
+  assert.match(hello.text, /Три темы — Дороги, Благоустройство, Зимнее содержание/);
+  assert.match(hello.text, /Зимнее содержание ищу только по г\. Кострома/);
+  assert.match(hello.text, /2 закупки/);
+  assert.equal(validateTelegramHtml(hello.text).ok, true);
 });
 
 // ── список текущих закупок («Прислать список») ────────────────────────────────
@@ -226,13 +330,18 @@ await test('список закупок: заголовок, деньги, ср�
   assert.ok(text.length <= 4096);
   const kb = msgs[0].replyMarkup && msgs[0].replyMarkup.inline_keyboard;
   assert.ok(kb, 'под списком должны быть кнопки выбора области');
+  // Сверху — переключатель режима (сейчас / сегодня / 7 дней), ниже — области.
   assert.deepEqual(kb.flat().map(b => b.callback_data), [
+    'nav:list:all', 'nav:today:all', 'nav:week:all',
     'reg:list:all', 'reg:list:kostroma', 'reg:list:yaroslavl', 'reg:list:ivanovo',
   ]);
-  assert.equal(kb[0][0].text, '✓ Все (2)');
-  assert.equal(kb[0][1].text, 'Кострома (1)');
-  assert.equal(kb[1][0].text, 'Ярославль (1)');
-  assert.equal(kb[1][1].text, 'Иваново (0)');
+  assert.equal(kb[0][0].text, '✓ 📋 Сейчас');
+  assert.equal(kb[0][1].text, '⏳ Сегодня');
+  assert.equal(kb[0][2].text, '📅 7 дней');
+  assert.equal(kb[1][0].text, '✓ Все (2)');
+  assert.equal(kb[1][1].text, 'Кострома (1)');
+  assert.equal(kb[2][0].text, 'Ярославль (1)');
+  assert.equal(kb[2][1].text, 'Иваново (0)');
 });
 
 await test('пустой список — одно сообщение с объяснением', () => {
@@ -252,10 +361,20 @@ await test('длинный список режется по лимиту Telegra
   }));
   const msgs = buildListMessages(items, { keyword: 'ремонт автомобильных дорог' });
   assert.ok(msgs.length > 1, 'пятьдесят закупок в одно сообщение не влезают');
-  for (const m of msgs) assert.ok(m.text.length <= 4096, 'сообщение длиннее лимита: ' + m.text.length);
+  for (const m of msgs) {
+    assert.ok(m.text.length <= 4096, 'сообщение длиннее лимита: ' + m.text.length);
+    const v = validateTelegramHtml(m.text);
+    assert.ok(v.ok, 'обрезка списка сломала HTML: ' + v.errors.join('; '));
+  }
+  // Кнопки областей и режимов — только под последним сообщением списка.
+  assert.equal(msgs[msgs.length - 1].replyMarkup != null, true);
+  assert.equal(msgs[0].replyMarkup, undefined);
   const joined = msgs.map(m => m.text).join('\n');
   assert.match(joined, /продолжение/, 'продолжение подписано');
   assert.match(joined, /50\. <b>/, 'пятьдесятая закупка не потерялась');
+  // Каждая закупка на месте, а между ними — разделитель.
+  for (let i = 1; i <= 50; i++) assert.match(joined, new RegExp('(^|\\n)' + i + '\\. <b>'));
+  assert.match(joined, /\n━━━━━━━━━━━━━━━\n\n2\. <b>/);
 });
 
 await test('кнопка «Прислать список» не меняет журнал отправленного', async () => {

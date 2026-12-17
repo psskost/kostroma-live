@@ -19,3 +19,4 @@ data/server-err.txt
 data/alerts-state.json
 data/commands-state.json
 data/offtopic-history.json
+data/schedule-state.json
