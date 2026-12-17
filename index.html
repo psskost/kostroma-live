@@ -581,7 +581,7 @@
       Расстояние от Костромы — по прямой, по справочнику населённых пунктов
       (<a href="https://github.com/NickyX3/russia_settlements" target="_blank" rel="noopener">Минздрав РФ / АНО «ЦПУР», CC BY-NC-SA 4.0</a>).
     </div>
-    <div>Сервер работает локально или на VPS · автоматическая проверка ЕИС — 1 раз в сутки, 08:00–20:00 МСК (вручную — в любое время) · уведомления и команды — в Telegram</div>
+    <div>Сервер работает локально или на VPS · автоматическая проверка ЕИС — каждые 30 минут, 08:00–22:00 МСК (вручную — в любое время) · уведомления и команды — в Telegram</div>
   </footer>
 </div>
 
@@ -1280,12 +1280,12 @@
 
   function renderCountdown() {
     const st = S.state || {};
-    let text = 'автосканирование: 1 раз в сутки, 08:00–20:00 МСК';
+    let text = 'автосканирование: каждые 30 минут, 08:00–22:00 МСК';
     let mode = '';
     if (st.refreshing) { text = 'идёт сканирование ЕИС…'; mode = 'warn'; }
     else if (st.nextRefreshAt) {
       text = 'следующее автосканирование: ' + moscowShort(st.nextRefreshAt) + ' МСК';
-    } else if (st.error) { text = 'обновление не удалось — повтор в окне 08:00–20:00 МСК'; mode = 'err'; }
+    } else if (st.error) { text = 'обновление не удалось — повтор в окне 08:00–22:00 МСК'; mode = 'err'; }
     els.countdown.textContent = text;
   }
 

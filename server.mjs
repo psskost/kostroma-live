@@ -1,6 +1,6 @@
 // Локальный сервер «Закупки Костромы — онлайн».
 // Отдаёт страницу и JSON-данные, сам проверяет ЕИС по расписанию:
-// 1 раз в сутки, 08:00–20:00 МСК (подробности — в lib/schedule.mjs).
+// каждые 30 минут, 08:00–22:00 МСК (подробности — в lib/schedule.mjs).
 import http from 'node:http';
 import os from 'node:os';
 import { readFileSync, writeFileSync, unlinkSync, mkdirSync, existsSync } from 'node:fs';
@@ -15,9 +15,9 @@ import { applyEnvToken, applyBindingSeed, bindHost } from './lib/bootstrap.mjs';
 import { samePageRequest } from './lib/access.mjs';
 import { aiConfig } from './lib/ai.mjs';
 import {
-  SCHEDULE_STATE_FILE, SCHEDULE_SUMMARY, DAILY_AT,
+  SCHEDULE_STATE_FILE, SCHEDULE_SUMMARY, WINDOW_START, WINDOW_END,
   loadScheduleState, planNextRun, applyScheduleSuccess, applyScheduleFailure,
-  scheduleView, describeNextRun, isInWindow, formatMoscow, moscowClock, moscowDayKey, moscowAt,
+  scheduleView, describeNextRun, isInWindow, slotAtOrBefore, formatMoscow, moscowClock,
 } from './lib/schedule.mjs';
 
 process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0'; // сертификат ЕИС (Минцифры) не входит в доверенные Node
@@ -103,9 +103,10 @@ const state = {
   progress: null,
 };
 
-// Расписание автопроверки ЕИС: 1 раз в сутки в 08:00 МСК, окно [08:00, 20:00).
-// Дневной факт и серия повторов лежат в data/schedule-state.json и переживают
-// перезапуск: рестарт в тот же день не запускает сканирование повторно.
+// Расписание автопроверки ЕИС: каждые 30 минут, окно [08:00, 22:00) МСК.
+// Обслуженный слот (lastSlotAt), последняя проверка и серия повторов лежат в
+// data/schedule-state.json и переживают перезапуск: рестарт внутри уже
+// обслуженного получаса не запускает сканирование повторно.
 let scheduleState = loadScheduleState(() => loadJson(SCHEDULE_STATE_FILE, null));
 // Что именно сейчас стоит в state.nextRefreshAt: { at, kind: 'auto'|'retry' }.
 let schedulePlan = null;
@@ -175,7 +176,7 @@ const commands = new BotCommands({
 
 function log(...args) {
   // Время в журнале — всегда по Москве, даже если хост работает в другом поясе:
-  // так строки про 08:00 и 20:00 нельзя перепутать с местным временем.
+  // так строки про 08:00 и 22:00 нельзя перепутать с местным временем.
   console.log('[' + moscowClock(Date.now()) + ']', ...args);
 }
 
@@ -209,9 +210,9 @@ function saveScheduleState() {
   saveJson(SCHEDULE_STATE_FILE, scheduleState);
 }
 
-// Запуск по расписанию: 08:00, догон в окне или повтор после ошибки.
-// Вне окна 08:00–20:00 МСК не запускаем ничего: если таймер «проснулся» после
-// 20:00 (сон/нагрузка), просто планируем завтрашние 08:00.
+// Запуск по расписанию: слот :00/:30, догон в окне или повтор после ошибки.
+// Вне окна 08:00–22:00 МСК не запускаем ничего: если таймер «проснулся» после
+// 22:00 (сон/нагрузка), просто планируем завтрашние 08:00.
 function runScheduled(kind) {
   const now = Date.now();
   if (!isInWindow(now)) {
@@ -222,16 +223,18 @@ function runScheduled(kind) {
   if (kind === 'retry') {
     reason = 'повтор после ошибки';
   } else {
-    const dailyAt = moscowAt(moscowDayKey(now), DAILY_AT);
-    // Плановый запуск в 08:00 или догон, если окно уже открыто давно.
-    reason = now - dailyAt > 5 * 60 * 1000 ? 'догон в окне 08:00–20:00' : 'автозапуск 08:00';
+    const slotAt = slotAtOrBefore(now);
+    // Плановый запуск в :00/:30 или догон, если слот наступил уже давно.
+    reason = slotAt !== null && now - slotAt <= 5 * 60 * 1000
+      ? 'автозапуск ' + moscowClock(slotAt).slice(0, 5)
+      : 'догон в окне ' + WINDOW_START + '–' + WINDOW_END;
   }
   trigger(reason, { kind: kind === 'retry' ? 'retry' : 'auto' })
     .catch(e => log('планировщик: ошибка запуска — ' + ((e && e.message) || e)));
 }
 
 // Пересчитать план по текущему времени и поставить таймер. allowImmediate —
-// для старта сервера: если окно открыто и сегодняшней проверки не было, догон
+// для старта сервера: если окно открыто и текущий слот ещё не обслужен, догон
 // запускается сразу (а до 08:00 таймер просто ждёт 08:00).
 function scheduleNext({ allowImmediate = false } = {}) {
   clearTimeout(timer);
@@ -279,20 +282,20 @@ function onTimer() {
   timer = setTimeout(onTimer, Math.max(0, plan.nextAt - now));
 }
 
-// kind: 'manual' (кнопка, /refresh), 'auto' (08:00 или догон), 'retry' (повтор).
+// kind: 'manual' (кнопка, /refresh), 'auto' (слот :00/:30 или догон), 'retry' (повтор).
 async function trigger(reason, { kind = 'manual' } = {}) {
   if (state.refreshing) return { ok: false, error: 'Обновление уже идёт' };
   const startedAt = Date.now();
   const automatic = kind === 'auto' || kind === 'retry';
   if (automatic && !isInWindow(startedAt)) {
-    // Страховка: вне окна 08:00–20:00 МСК автозапуск не начинаем.
-    log('автозапуск отложен: вне окна 08:00–20:00 МСК');
+    // Страховка: вне окна 08:00–22:00 МСК автозапуск не начинаем.
+    log('автозапуск отложен: вне окна ' + WINDOW_START + '–' + WINDOW_END + ' МСК');
     scheduleNext();
-    return { ok: false, error: 'Автозапуск возможен только в окне 08:00–20:00 МСК' };
+    return { ok: false, error: 'Автозапуск возможен только в окне ' + WINDOW_START + '–' + WINDOW_END + ' МСК' };
   }
   const plan = currentSearch();
   // Ручной запуск тоже отменяет стоящий таймер: после сканирования план
-  // пересчитается по новому состоянию (успех в окне закроет день и т. д.).
+  // пересчитается по новому состоянию (слот и повторы уже обновлены).
   clearTimeout(timer);
   timer = null;
   schedulePlan = null;
@@ -448,7 +451,7 @@ async function handler(req, res) {
       refreshing: !!state.refreshing,
       lastFinishedAt: state.lastFinishedAt || null,
       // Ближайшее автосканирование/повтор и сведения о расписании. Секретов
-      // здесь нет: только время, вид запуска, ошибка и факт дневной проверки.
+      // здесь нет: только время, вид запуска, ошибка и последняя проверка.
       nextRefreshAt: state.nextRefreshAt,
       schedule: currentScheduleView(),
     });
@@ -631,18 +634,19 @@ function start(port, attempt = 0) {
     }
     console.log('  ' + SCHEDULE_SUMMARY + '. Ctrl+C — остановить');
     // Что планировщик сделает при старте: до 08:00 назначит 08:00, в окне —
-    // догон (если сегодняшней проверки ещё не было), после 20:00 — завтра 08:00.
+    // догон текущего слота (если он ещё не обслужен), после 22:00 — завтра 08:00.
     {
       const startupNow = Date.now();
       const startupPlan = planNextRun({ now: startupNow, state: scheduleState });
       console.log('  следующее автосканирование: ' + describeNextRun(startupPlan, { now: startupNow }));
     }
-    if (scheduleState.lastDailyScanAt) {
-      const lastAt = Date.parse(scheduleState.lastDailyScanAt);
-      const lastSrc = scheduleState.lastDailyScanSource === 'manual'
+    if (scheduleState.lastScanAt) {
+      const lastAt = Date.parse(scheduleState.lastScanAt);
+      const lastSrc = scheduleState.lastScanSource === 'manual'
         ? ' (вручную)'
-        : (scheduleState.lastDailyScanSource === 'auto' ? ' (автозапуск)' : '');
-      console.log('  последняя дневная проверка: ' + formatMoscow(lastAt) + ' МСК' + lastSrc);
+        : (scheduleState.lastScanSource === 'auto' || scheduleState.lastScanSource === 'retry'
+          ? ' (авто)' : '');
+      console.log('  последняя успешная проверка: ' + formatMoscow(lastAt) + ' МСК' + lastSrc);
     }
     if (settingsMigrated) console.log('  прежний поисковый запрос заменён тремя темами (вернуть свой запрос — /key, темы — /topics)');
     const ast = alerts.status();
@@ -688,9 +692,8 @@ function start(port, attempt = 0) {
     // Команды бота: long polling getUpdates. Отдельный цикл, чтобы ЕИС и Telegram
     // не мешали друг другу.
     commands.start();
-    // Вместо прежнего немедленного запуска при старте — планировщик: до 08:00 он
-    // назначит 08:00, в окне сделает один догон (если сегодняшней проверки не
-    // было), после 20:00 — завтра 08:00. Ручные запуски работают как раньше.
+    // Планировщик: до 08:00 назначит 08:00; в окне догонит текущий слот, если
+    // он ещё не обслужен; после 22:00 — завтра 08:00. Ручные запуски работают всегда.
     scheduleNext({ allowImmediate: true });
   });
 }

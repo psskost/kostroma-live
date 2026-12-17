@@ -813,8 +813,8 @@ await test('/status рассказывает про запрос, сканиро
   assert.match(text, /В списке: 4 закупки/);
   assert.match(text, /просмотрено в ЕИС 120/);
   assert.match(text, /Последнее сканирование: 13\.12\.2026 09:59, заняло 41 с/);
-  // Без runtime.schedule — fallback на nextRefreshAt + текст про ежедневное расписание.
-  assert.match(text, /<b>🗓 Расписание<\/b>\nРаз в сутки: автозапуск в 08:00 МСК · окно 08:00–20:00 МСК\./);
+  // Без runtime.schedule — fallback на nextRefreshAt + текст про получасовое расписание.
+  assert.match(text, /<b>🗓 Расписание<\/b>\nКаждые 30 минут: окно 08:00–22:00 МСК\./);
   assert.match(text, /Следующее сканирование: \d{2}\.\d{2}\.\d{4} \d{2}:\d{2} МСК \(через 12 мин\.\)\./);
   assert.match(text, /Уведомления о новых: включены/);
   // без сведений о хосте строка «Сервер:» не появляется (тесты и заглушки)
@@ -868,21 +868,22 @@ await test('/status оформлен по разделам: заголовки, 
   assert.match(text, /━━━━━━━━━━━━━━━\n/);
   assert.match(text, /<blockquote>Ошибка сканирования: ЕИС не отдал страницу/);
   assert.match(text, /<\/blockquote>\n\n<b>🗓 Расписание<\/b>/);
-  // Даже без runtime.schedule есть текст про ежедневное расписание.
-  assert.match(text, /<b>🗓 Расписание<\/b>\nРаз в сутки: автозапуск в 08:00 МСК · окно 08:00–20:00 МСК\./);
+  // Даже без runtime.schedule есть текст про получасовое расписание.
+  assert.match(text, /<b>🗓 Расписание<\/b>\nКаждые 30 минут: окно 08:00–22:00 МСК\./);
   assert.match(text, /<i>\/list · \/today · \/week · \/refresh · \/help<\/i>$/);
   const v = validateTelegramHtml(text);
   assert.ok(v.ok, 'HTML /status должен быть валидным: ' + v.errors.join('; '));
 });
 
-await test('/status показывает расписание: раз в сутки 08:00–20:00 МСК, следующее автосканирование и последнюю дневную проверку', () => {
-  // Моменты заданы в UTC: 10:00 МСК = 07:00 UTC, 10:45 МСК = 07:45 UTC.
+await test('/status показывает расписание: каждые 30 минут, 08:00–22:00 МСК, следующее автосканирование и последнюю проверку', () => {
+  // Моменты заданы в UTC: 10:00 МСК = 07:00 UTC, 10:30 МСК = 07:30 UTC.
   const now = Date.UTC(2026, 11, 13, 7, 0);
-  const nextAt = Date.UTC(2026, 11, 13, 7, 45);
-  const lastDaily = new Date(Date.UTC(2026, 11, 13, 6, 55)).toISOString(); // 09:55 МСК
+  const nextAt = Date.UTC(2026, 11, 13, 7, 30);
+  const lastScan = new Date(Date.UTC(2026, 11, 13, 6, 55)).toISOString(); // 09:55 МСК
   const schedule = {
-    timeZone: 'Europe/Moscow', dailyAt: '08:00', windowStart: '08:00', windowEnd: '20:00',
-    lastDailyScanAt: lastDaily, lastDailyScanSource: 'auto', lastAutoScanAt: lastDaily,
+    timeZone: 'Europe/Moscow', intervalMinutes: 30, windowStart: '08:00', windowEnd: '22:00',
+    lastSlotAt: new Date(Date.UTC(2026, 11, 13, 6, 30)).toISOString(), // 09:30 МСК
+    lastScanAt: lastScan, lastScanSource: 'auto', lastAutoScanAt: lastScan,
     nextAt, nextKind: 'auto', retrying: false, lastError: null,
   };
   const text = buildStatusMessage({
@@ -894,24 +895,25 @@ await test('/status показывает расписание: раз в сут�
     now,
   }).text;
   assert.match(text, /<b>🗓 Расписание<\/b>\n/);
-  // «Раз в сутки, 08:00–20:00 МСК» и время следующего запуска — строго по Москве.
-  assert.match(text, /Раз в сутки: автозапуск в 08:00 МСК · окно 08:00–20:00 МСК\./);
-  assert.match(text, /Следующее автосканирование: 13\.12\.2026 10:45 МСК \(через 45 мин\.\)\./);
-  assert.match(text, /Последняя дневная проверка: 13\.12\.2026 09:55 МСК \(авто\)\./);
+  // «Каждые 30 минут, 08:00–22:00 МСК» и время следующего запуска — строго по Москве.
+  assert.match(text, /Каждые 30 минут: окно 08:00–22:00 МСК\./);
+  assert.match(text, /Следующее автосканирование: 13\.12\.2026 10:30 МСК \(через 30 мин\.\)\./);
+  assert.match(text, /Последняя проверка: 13\.12\.2026 09:55 МСК \(авто\)\./);
   assert.doesNotMatch(text, /Последний автозапуск:/, 'тот же автозапуск не дублируется отдельной строкой');
   assert.match(text, /<i>статус на 13\.12\.2026 10:00 МСК<\/i>/);
   const v = validateTelegramHtml(text);
   assert.ok(v.ok, 'HTML /status должен быть валидным: ' + v.errors.join('; '));
 });
 
-await test('/status показывает повтор после ошибки и ручную дневную проверку', () => {
+await test('/status показывает повтор после ошибки и ручную проверку', () => {
   const now = Date.UTC(2026, 11, 13, 9, 0); // 12:00 МСК
   const nextAt = Date.UTC(2026, 11, 13, 9, 30); // 12:30 МСК
-  const lastDaily = new Date(Date.UTC(2026, 11, 13, 7, 10)).toISOString(); // 10:10 МСК, вручную
+  const lastScan = new Date(Date.UTC(2026, 11, 13, 7, 10)).toISOString(); // 10:10 МСК, вручную
   const lastAuto = new Date(Date.UTC(2026, 11, 12, 5, 0)).toISOString(); // 12.12 08:00 МСК
   const schedule = {
-    timeZone: 'Europe/Moscow', dailyAt: '08:00', windowStart: '08:00', windowEnd: '20:00',
-    lastDailyScanAt: lastDaily, lastDailyScanSource: 'manual', lastAutoScanAt: lastAuto,
+    timeZone: 'Europe/Moscow', intervalMinutes: 30, windowStart: '08:00', windowEnd: '22:00',
+    lastSlotAt: new Date(Date.UTC(2026, 11, 13, 7, 0)).toISOString(), // 10:00 МСК
+    lastScanAt: lastScan, lastScanSource: 'manual', lastAutoScanAt: lastAuto,
     nextAt, nextKind: 'retry', retrying: true, lastError: 'ЕИС не отвечает',
   };
   const text = buildStatusMessage({
@@ -921,19 +923,19 @@ await test('/status показывает повтор после ошибки и
     now,
   }).text;
   assert.match(text, /Повтор после ошибки: 13\.12\.2026 12:30 МСК \(через 30 мин\.\)\./);
-  assert.match(text, /Последняя дневная проверка: 13\.12\.2026 10:10 МСК \(вручную\)\./);
+  assert.match(text, /Последняя проверка: 13\.12\.2026 10:10 МСК \(вручную\)\./);
   assert.match(text, /Последний автозапуск: 12\.12\.2026 08:00 МСК\./);
   // Ошибка берётся из расписания, если rt.error не передан, и показывается цитатой.
   assert.match(text, /<blockquote>Ошибка сканирования: ЕИС не отвечает<\/blockquote>/);
   assert.ok(validateTelegramHtml(text).ok);
 });
 
-await test('/status честно говорит, что дневной проверки ещё не было', () => {
+await test('/status честно говорит, что проверки ещё не было', () => {
   const now = Date.UTC(2026, 11, 13, 4, 0); // 07:00 МСК — окно ещё не открылось
   const nextAt = Date.UTC(2026, 11, 13, 5, 0); // 08:00 МСК
   const schedule = {
-    timeZone: 'Europe/Moscow', dailyAt: '08:00', windowStart: '08:00', windowEnd: '20:00',
-    lastDailyScanAt: null, lastDailyScanSource: null, lastAutoScanAt: null,
+    timeZone: 'Europe/Moscow', intervalMinutes: 30, windowStart: '08:00', windowEnd: '22:00',
+    lastSlotAt: null, lastScanAt: null, lastScanSource: null, lastAutoScanAt: null,
     nextAt, nextKind: 'auto', retrying: false, lastError: null,
   };
   const text = buildStatusMessage({
@@ -943,8 +945,8 @@ await test('/status честно говорит, что дневной пров�
     now,
   }).text;
   assert.match(text, /Следующее автосканирование: 13\.12\.2026 08:00 МСК \(через 60 мин\.\)\./);
-  assert.match(text, /Дневная проверка ещё не выполнялась\./);
-  assert.doesNotMatch(text, /Последняя дневная проверка:/);
+  assert.match(text, /Проверка ещё не выполнялась\./);
+  assert.doesNotMatch(text, /Последняя проверка:/);
   assert.ok(validateTelegramHtml(text).ok);
 });
 

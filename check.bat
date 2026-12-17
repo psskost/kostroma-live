@@ -42,7 +42,7 @@ echo.
 node tests\geo.test.mjs
 if errorlevel 1 goto fail
 echo.
-echo Проверяю расписание автопроверки ЕИС (1 раз в сутки, 08:00-20:00 МСК, догон и повторы)...
+echo Проверяю расписание автопроверки ЕИС (каждые 30 минут, 08:00-22:00 МСК, слоты, догон и повторы)...
 echo.
 node tests\schedule.test.mjs
 if errorlevel 1 goto fail
