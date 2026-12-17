@@ -32,6 +32,11 @@ echo.
 node tests\bootstrap.test.mjs
 if errorlevel 1 goto fail
 echo.
+echo Проверяю доступ к управлению со страницы (localhost, локальная сеть, Bothost, свой домен)...
+echo.
+node tests\access.test.mjs
+if errorlevel 1 goto fail
+echo.
 echo Проверяю расстояние от Костромы до места закупки (справочник, падежи, районы, запасные варианты)...
 echo.
 node tests\geo.test.mjs
@@ -56,7 +61,7 @@ echo.
 echo ПРОВЕРКИ НЕ ПРОЙДЕНЫ.
 echo В таком виде приложение может снова показать не те закупки или потерять нужные,
 echo либо отправить в Telegram не то сообщение.
-echo Исправьте код (lib\region.mjs, lib\relevance.mjs, lib\topics.mjs, lib\ai.mjs, lib\full-selection.mjs, lib\refresh.mjs, lib\notify.mjs, lib\alerts.mjs, lib\commands.mjs, lib\bootstrap.mjs, lib\telegram.mjs, lib\proxy.mjs)
+echo Исправьте код (lib\region.mjs, lib\relevance.mjs, lib\topics.mjs, lib\ai.mjs, lib\full-selection.mjs, lib\refresh.mjs, lib\notify.mjs, lib\alerts.mjs, lib\commands.mjs, lib\bootstrap.mjs, lib\access.mjs, lib\telegram.mjs, lib\proxy.mjs)
 echo и запустите check.bat снова.
 pause
 exit /b 1

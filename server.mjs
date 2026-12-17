@@ -11,6 +11,7 @@ import { Alerts, mergeCandidates } from './lib/alerts.mjs';
 import { BotCommands, cleanKeyword } from './lib/commands.mjs';
 import { resolveSearch } from './lib/topics.mjs';
 import { applyEnvToken, applyBindingSeed, bindHost } from './lib/bootstrap.mjs';
+import { samePageRequest } from './lib/access.mjs';
 import { aiConfig } from './lib/ai.mjs';
 
 process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0'; // сертификат ЕИС (Минцифры) не входит в доверенные Node
@@ -276,28 +277,16 @@ function json(res, code, data) {
   return send(res, code, JSON.stringify(data), { 'Content-Type': 'application/json; charset=utf-8' });
 }
 
-// Настройки уведомлений меняются только со страницы этого же приложения:
-// сторонний сайт, открытый в браузере, не должен получить доступ к боту.
-// Проверяем и Origin, и Host — иначе чужая локальная страница сможет дёргать бота.
+// Настройки уведомлений и запуск сканирования меняются только со страницы этого
+// же приложения: сторонний сайт, открытый в браузере, не должен получить доступ
+// к боту. Проверяем Origin и Host (а для Bothost — публичный домен из настроек);
+// подробности и разрешённые адреса — в lib/access.mjs.
 function localRequest(req) {
-  const host = String(req.headers.host || '');
-  if (activePort) {
-    const allowed = new Set([
-      '127.0.0.1:' + activePort,
-      'localhost:' + activePort,
-      '[::1]:' + activePort,
-    ]);
-    if (!allowed.has(host)) return false;
-  }
-  const origin = req.headers.origin;
-  if (!origin) return true; // curl/скрипты с этого же компьютера
-  try {
-    const u = new URL(origin);
-    const local = u.hostname === '127.0.0.1' || u.hostname === 'localhost' || u.hostname === '::1';
-    return local && (!activePort || u.port === String(activePort));
-  } catch {
-    return false;
-  }
+  return samePageRequest({
+    host: req.headers.host || '',
+    origin: req.headers.origin || '',
+    env: process.env,
+  });
 }
 
 async function readJson(req, limit = 8192) {
