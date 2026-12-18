@@ -14,6 +14,7 @@ import { resolveSearch } from './lib/topics.mjs';
 import { applyEnvToken, applyBindingSeed, bindHost } from './lib/bootstrap.mjs';
 import { samePageRequest } from './lib/access.mjs';
 import { aiConfig } from './lib/ai.mjs';
+import { createWakeService } from './lib/wake.mjs';
 import {
   SCHEDULE_STATE_FILE, SCHEDULE_SUMMARY, WINDOW_START, WINDOW_END,
   loadScheduleState, planNextRun, applyScheduleSuccess, applyScheduleFailure,
@@ -141,6 +142,10 @@ const alerts = new Alerts({
   getSnapshot: () => snapshot,
 });
 
+// Пробуждение ПК из Telegram: /wake просит роутер отправить Wake-on-LAN.
+// Адрес, логин, пароль и MAC берутся из переменных окружения Bothost.
+const wakeService = createWakeService({ log });
+
 // Команды бота (/list, /today, /week, /help): сервер сам спрашивает Telegram,
 // что ему написали, и отвечает. Работает, пока запущен сервер.
 const commands = new BotCommands({
@@ -169,6 +174,7 @@ const commands = new BotCommands({
   setKeyword: kw => applyKeyword(kw),
   setTopics: () => applyTopics(),
   setEnabled: enabled => alerts.setEnabled(enabled),
+  wake: () => wakeService.wake(),
   load: name => loadJson(name, null),
   save: (name, value) => saveJson(name, value),
   log,
@@ -454,6 +460,8 @@ async function handler(req, res) {
       // здесь нет: только время, вид запуска, ошибка и последняя проверка.
       nextRefreshAt: state.nextRefreshAt,
       schedule: currentScheduleView(),
+      // Только «настроено/не настроено»: URL, логин, пароль и MAC в /health не отдаём.
+      wake: wakeService.status(),
     });
   }
 
@@ -660,7 +668,9 @@ function start(port, attempt = 0) {
       const t = seedBinding.target || {};
       console.log(`  привязка чата восстановлена из binding.json: «${t.title || t.id}»`);
     }
-    if (ast.configured && ast.target) console.log('  команды бота: /list, /today, /week, /status, /refresh, /key, /topics, /on, /off, /help');
+    if (ast.configured && ast.target) console.log('  команды бота: /list, /today, /week, /status, /refresh, /key, /topics, /on, /off, /wake, /help');
+    const wake = wakeService.status();
+    console.log(wake.configured ? '  пробуждение ПК (/wake): настроено, роутер Keenetic' : '  пробуждение ПК (/wake): выключено — ' + wake.reason);
     if (PROXY) console.log(`  запросы к ЕИС идут через прокси: ${PROXY}`);
     console.log(`  node ${process.version} · ${process.platform}/${process.arch} · часовой пояс ${TZ_NAME}`);
     const aiCfg = aiConfig();

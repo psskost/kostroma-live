@@ -98,10 +98,11 @@ function makePoller({
   setKeyword = null,
   setTopics = null,
   setEnabled = null,
+  wake = null,
 } = {}) {
   const files = {};
   const store = { pending, sent: [], getUpdates: [], menus: [], answers: [] };
-  const calls = { refresh: 0, keywords: [], topics: 0, enabled: [] };
+  const calls = { refresh: 0, keywords: [], topics: 0, enabled: [], wake: 0 };
   const runtimeState = runtime || {
     refreshing: false,
     error: null,
@@ -179,6 +180,7 @@ function makePoller({
       return setTopics ? setTopics() : { ok: true, search: TOPICS_SEARCH };
     },
     setEnabled: async enabled => { calls.enabled.push(enabled); return setEnabled ? setEnabled(enabled) : { ok: true }; },
+    wake: wake ? async () => { calls.wake += 1; return wake(); } : null,
     load: name => (name in files ? JSON.parse(JSON.stringify(files[name])) : null),
     save: (name, value) => { files[name] = JSON.parse(JSON.stringify(value)); },
     log: () => {},
@@ -734,7 +736,7 @@ await test('меню команд ставится один раз — Telegram 
   assert.equal(p.store.menus.length, 1, 'меню не должно переставляться каждый цикл');
   // Логичный порядок: старт и списки → поиск → управление → справка.
   assert.deepEqual(p.store.menus[0].map(c => c.command), [
-    'start', 'list', 'today', 'week', 'region', 'status', 'refresh', 'key', 'topics', 'on', 'off', 'help',
+    'start', 'list', 'today', 'week', 'region', 'status', 'refresh', 'key', 'topics', 'on', 'off', 'wake', 'help',
   ]);
 });
 
@@ -1169,11 +1171,86 @@ await test('не удалось переключить уведомления �
   assert.match(p.store.sent[0].text, /Чат не выбран/);
 });
 
+// ── /wake: пробуждение домашнего компьютера ────────────────────────────────────
+await test('/wake и русские фразы распознаются, одно «включи» остаётся уведомлениями', () => {
+  assert.equal(parseCommand('/wake').name, 'wake');
+  assert.equal(parseCommand('/wake@kostroma_bot').name, 'wake');
+  assert.equal(parseCommand('/разбуди').name, 'wake');
+  assert.equal(parseCommand('Разбуди компьютер.').name, 'wake');
+  assert.equal(parseCommand('подними комп').name, 'wake');
+  assert.equal(parseCommand('включи компьютер').name, 'wake');
+  assert.equal(parseCommand('включи').name, 'on');
+  assert.equal(BOT_MENU.some(c => c.command === 'wake' && c.description.length >= 8), true);
+});
+
+await test('/wake в привязанном чате отправляет магический пакет и отвечает по-человечески', async () => {
+  const p = await readyPoller({ wake: async () => ({ ok: true, detail: 'WoL sent to host: 40:16:7e:00:d7:20.', mac: '40:16:7e:00:d7:20' }) });
+  p.store.pending.push(update(555, '/wake', 3001));
+  await p.bot.pollOnce({ timeout: 0 });
+  assert.equal(p.calls.wake, 1);
+  assert.equal(p.store.sent.length, 1);
+  assert.match(p.store.sent[0].text, /Бужу компьютер/);
+  assert.match(p.store.sent[0].text, /отправил магический пакет Wake-on-LAN/);
+  assert.equal(p.store.sent[0].text.includes('40:16:7e'), false, 'MAC в чат не выводим');
+  assert.equal(validateTelegramHtml(p.store.sent[0].text).ok, true);
+  assert.equal(p.bot.status().stats.wake, 1);
+});
+
+await test('/wake можно вызвать обычной фразой «подними комп»', async () => {
+  const p = await readyPoller({ wake: async () => ({ ok: true }) });
+  p.store.pending.push(update(555, 'Подними комп', 3002));
+  await p.bot.pollOnce({ timeout: 0 });
+  assert.equal(p.calls.wake, 1);
+  assert.match(p.store.sent[0].text, /Бужу компьютер/);
+});
+
+await test('/wake из чужого чата не запускает пробуждение', async () => {
+  const p = await readyPoller({ wake: async () => ({ ok: true }) });
+  p.store.pending.push(update(999, '/wake', 3003));
+  await p.bot.pollOnce({ timeout: 0 });
+  assert.equal(p.calls.wake, 0);
+  assert.equal(p.store.sent.length, 0);
+  assert.equal(p.bot.status().stats.wake, 0);
+  assert.equal(p.bot.status().stats.foreign, 1);
+});
+
+await test('/wake при ошибке роутера не падает и объясняет причину без секретов', async () => {
+  for (const [code, phrase] of [
+    ['auth_failed', /логин или пароль/],
+    ['unavailable', /Не удалось связаться с роутером/],
+    ['not_confirmed', /не подтвердил отправку/],
+    ['bad_response', /неожиданный ответ/],
+  ]) {
+    const p = await readyPoller({ wake: async () => ({ ok: false, code, error: 'секретный пароль не должен попасть в чат' }) });
+    p.store.pending.push(update(555, '/wake', 3100));
+    await p.bot.pollOnce({ timeout: 0 });
+    assert.match(p.store.sent[0].text, /Не удалось разбудить компьютер/);
+    assert.match(p.store.sent[0].text, phrase);
+    assert.equal(p.store.sent[0].text.includes('секретный пароль'), false);
+    assert.equal(validateTelegramHtml(p.store.sent[0].text).ok, true);
+  }
+  // Даже неожиданное исключение не должно ронять цикл команд.
+  const p = await readyPoller({ wake: async () => { throw new Error('внутренняя ошибка с паролем'); } });
+  p.store.pending.push(update(555, '/wake', 3101));
+  await p.bot.pollOnce({ timeout: 0 });
+  assert.match(p.store.sent[0].text, /Не удалось разбудить компьютер/);
+  assert.equal(p.store.sent[0].text.includes('паролем'), false);
+});
+
+await test('/wake без настроенного сервиса честно говорит, что команда не подключена', async () => {
+  const p = await readyPoller({});
+  p.store.pending.push(update(555, '/wake', 3200));
+  await p.bot.pollOnce({ timeout: 0 });
+  assert.equal(p.calls.wake, 0);
+  assert.match(p.store.sent[0].text, /пока не подключена/);
+  assert.equal(validateTelegramHtml(p.store.sent[0].text).ok, true);
+});
+
 await test('все ответы бота — валидный Telegram HTML со структурой и в пределах лимита', async () => {
   const p = await readyPoller({});
   const commands = [
     '/help', '/list', '/today', '/week', '/region', '/region Кострома', '/region Москва',
-    '/status', '/key', '/key ремонт тротуаров', '/topics', '/on', '/off', '/refresh', '/foo',
+    '/status', '/key', '/key ремонт тротуаров', '/topics', '/on', '/off', '/refresh', '/wake', '/foo',
   ];
   let id = 3000;
   for (const cmd of commands) {
