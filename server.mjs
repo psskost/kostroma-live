@@ -703,6 +703,9 @@ function start(port, attempt = 0) {
     if (ast.configured && ast.target) console.log('  команды бота: /list, /today, /week, /status, /refresh, /key, /topics, /on, /off, /wake, /help');
     const wake = wakeService.status();
     console.log(wake.configured ? '  пробуждение ПК (/wake): настроено, роутер Keenetic' : '  пробуждение ПК (/wake): выключено — ' + wake.reason);
+    // Один безопасный GET при старте: в журнале Bothost сразу видно, что
+    // именно отвечает KeenDNS облачному боту (HTTP-код и тип ответа).
+    if (wake.configured) wakeService.diagnose().catch(() => {});
     console.log(tgRelay.status().configured ? '  Telegram-релей для DSH: включён' : '  Telegram-релей для DSH: выключен');
     if (PROXY) console.log(`  запросы к ЕИС идут через прокси: ${PROXY}`);
     console.log(`  node ${process.version} · ${process.platform}/${process.arch} · часовой пояс ${TZ_NAME}`);

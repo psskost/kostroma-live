@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import crypto from 'node:crypto';
-import { createWakeService, wakeConfig, normalizeMac, validateWakeResponse } from '../lib/wake.mjs';
+import { createWakeService, wakeConfig, normalizeMac, validateWakeResponse, describeAuthReply } from '../lib/wake.mjs';
 
 let passed = 0;
 let failed = 0;
@@ -189,6 +189,32 @@ try {
       assert.match(logs.join('\n'), /повтор 3\/3/);
       assert.match(logs.join('\n'), /не удалось \(auth, bad_response\)/);
     } finally { router.failChallenges = 0; }
+  });
+
+  await test('диагностика отличает HTTP-ошибку шлюза и не печатает cookie/challenge', async () => {
+    const info = describeAuthReply({
+      status: 403, headers: { 'content-type': 'text/html; charset=utf-8', server: 'gateway', 'set-cookie': 'session=secret' },
+      body: '<html><title>Доступ ограничен</title><script>secret()</script><body>Проверьте браузер</body></html>',
+    });
+    assert.equal(info.status, 403);
+    assert.equal(info.challenge, false);
+    assert.equal(info.realm, false);
+    assert.match(info.contentType, /text\/html/);
+    assert.match(info.body, /Доступ ограничен/);
+    assert.equal(JSON.stringify(info).includes('secret'), false);
+    assert.equal(JSON.stringify(info).includes('session='), false);
+  });
+
+  await test('разовый diagnose делает только GET /auth и не отправляет WoL', async () => {
+    router.requests.length = 0;
+    const logs = [];
+    const service = createWakeService({ env, log: s => logs.push(s), timeoutMs: 3000 });
+    const info = await service.diagnose();
+    assert.equal(info.status, 401);
+    assert.equal(info.challenge, true);
+    assert.deepEqual(router.requests.map(r => r.method + ' ' + r.path), ['GET /auth']);
+    assert.match(logs.join('\n'), /проверка входа/);
+    assert.equal(logs.join('\n').includes(PASSWORD), false);
   });
 } finally {
   await new Promise(resolve => server.close(resolve));
