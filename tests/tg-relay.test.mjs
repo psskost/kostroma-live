@@ -22,6 +22,9 @@ async function test(name, fn) {
 
 const SECRET = crypto.randomBytes(48).toString('base64url');
 const TOKEN = '123456789:AAFakeTokenForOfflineRelayTestsOnly_0123456789';
+// Отдельный «облачный» токен: в объединённом режиме релей обязан брать его из
+// getBotToken(), а не старую переменную отдельного DSH-бота.
+const CLOUD_TOKEN = '987654321:AAFakeCloudBotTokenForOfflineRelayTests_0123456789';
 const ENV = { DSH_TG_RELAY_SECRET: SECRET, DSH_TG_RELAY_BOT_TOKEN: TOKEN };
 const IMAGE = Buffer.from([0x00, 0x01, 0x7f, 0x80, 0xfe, 0xff, 0x0d, 0x0a, ...crypto.randomBytes(1800)]);
 const logs = [];
@@ -52,6 +55,9 @@ const upstream = http.createServer(async (req, res) => {
   };
   if (req.url === `/bot${TOKEN}/getMe` && req.method === 'POST') {
     return json(200, { ok: true, result: { id: 777777777, is_bot: true, first_name: 'Relay Test', username: 'relay_test_bot' } });
+  }
+  if (req.url === `/bot${CLOUD_TOKEN}/getMe` && req.method === 'POST') {
+    return json(200, { ok: true, result: { id: 987654321, is_bot: true, first_name: 'Закупки Костромы', username: 'kostroma_zakupki_bot' } });
   }
   if (req.url === `/bot${TOKEN}/getUpdates` && req.method === 'POST') {
     return json(409, { ok: false, error_code: 409, description: 'Conflict: terminated by other getUpdates request' });
@@ -149,15 +155,61 @@ try {
     assert.equal(calls[0].path, `/file/bot${TOKEN}/photos/file_1.jpg`);
   });
 
-  await test('ошибка Telegram (409 polling conflict) возвращается шлюзу без подмены статуса', async () => {
+  await test('getUpdates обслуживается виртуальной очередью: Telegram не опрашивается вторым клиентом', async () => {
     calls.length = 0;
-    const r = await request(`${publicPath}/bot${RELAY_PLACEHOLDER_TOKEN}/getUpdates`, {
-      method: 'POST', body: '{"timeout":0}', headers: { 'Content-Type': 'application/json' },
+    const r = await request(publicPath + '/bot' + RELAY_PLACEHOLDER_TOKEN + '/getUpdates', {
+      method: 'POST', body: '{"timeout":0,"offset":0}', headers: { 'Content-Type': 'application/json' },
     });
-    assert.equal(r.status, 409);
-    assert.equal(JSON.parse(r.body.toString()).error_code, 409);
-    assert.equal(calls.length, 1);
-    assert.equal(calls[0].path, `/bot${TOKEN}/getUpdates`);
+    assert.equal(r.status, 200);
+    assert.deepEqual(JSON.parse(r.body.toString()), { ok: true, result: [] });
+    assert.equal(calls.length, 0);
+    const bad = await request(publicPath + '/bot' + RELAY_PLACEHOLDER_TOKEN + '/getUpdates', {
+      method: 'POST', body: 'not-json', headers: { 'Content-Type': 'application/json' },
+    });
+    assert.equal(bad.status, 400);
+    assert.equal(JSON.parse(bad.body.toString()).ok, false);
+    assert.equal(calls.length, 0);
+  });
+
+  await test('объединённый режим: релей использует токен облачного бота из getBotToken, а не отдельного DSH-бота', async () => {
+    calls.length = 0;
+    const cloudLogs = [];
+    const cloudRelay = createTelegramRelay({ env: ENV, apiOrigin: upstreamOrigin, getBotToken: () => CLOUD_TOKEN, log: s => cloudLogs.push(s) });
+    const cloudServer = http.createServer(async (req, res) => {
+      if (!(await cloudRelay.handle(req, res, new URL(req.url, 'http://127.0.0.1')))) { res.writeHead(418); res.end(); }
+    });
+    const cloudPort = await listen(cloudServer);
+    try {
+      assert.equal(cloudRelay.status().configured, true);
+      const r = await request(publicPath + '/bot' + RELAY_PLACEHOLDER_TOKEN + '/getMe', {
+        port: cloudPort, method: 'POST', body: '{}', headers: { 'Content-Type': 'application/json' },
+      });
+      assert.equal(r.status, 200);
+      assert.equal(JSON.parse(r.body.toString()).result.username, 'kostroma_zakupki_bot');
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].path, '/bot' + CLOUD_TOKEN + '/getMe');
+      assert.equal(calls.some(c => c.path.includes(TOKEN)), false);
+      assert.equal((r.body.toString() + cloudLogs.join('\n')).includes(CLOUD_TOKEN), false);
+      assert.equal(cloudRelay.status().configured, true);
+      fs_check: {
+        const off = createTelegramRelay({ env: { DSH_TG_RELAY_SECRET: SECRET }, apiOrigin: upstreamOrigin, getBotToken: () => '' });
+        assert.equal(off.status().configured, false);
+      }
+    } finally {
+      await new Promise(resolve => cloudServer.close(resolve));
+    }
+  });
+
+  await test('служебные методы шлюза setMyCommands/deleteWebhook не перезаписывают профиль облачного бота', async () => {
+    calls.length = 0;
+    for (const method of ['setMyCommands', 'deleteWebhook', 'setChatMenuButton', 'setMyShortDescription']) {
+      const r = await request(publicPath + '/bot' + RELAY_PLACEHOLDER_TOKEN + '/' + method, {
+        method: 'POST', body: method === 'setMyCommands' ? '{"commands":[{"command":"new","description":"New"}]}' : '{}', headers: { 'Content-Type': 'application/json' },
+      });
+      assert.equal(r.status, 200, method);
+      assert.deepEqual(JSON.parse(r.body.toString()), { ok: true, result: true }, method);
+    }
+    assert.equal(calls.length, 0);
   });
 
   await test('без секрета, с неверным секретом или с токеном вместо relay — одинаковый 404, Telegram не вызывается', async () => {

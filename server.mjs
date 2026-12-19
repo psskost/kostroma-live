@@ -147,10 +147,23 @@ const alerts = new Alerts({
 // Адрес, логин, пароль и MAC берутся из переменных окружения Bothost.
 const wakeService = createWakeService({ log });
 
-// Узкий релей Telegram Bot API для локального DSH: даёт шлюзу доступ к
-// api.telegram.org через этот уже работающий на Bothost процесс, не включая
-// Happ и не меняя маршрут DeepSeek. Секреты — только в окружении Bothost.
-const tgRelay = createTelegramRelay({ env: process.env });
+// Единый Telegram-контур «Закупок Костромы»: облачный бот сам опрашивает
+// Telegram, а локальный DSH-шлюз получает входящие события из его очереди и
+// отвечает токеном этого же бота. Так вся переписка идёт через @kostroma_zakupki_bot:
+// без второго бота, без Happ и без изменения маршрута DeepSeek.
+const tgRelay = createTelegramRelay({
+  env: process.env,
+  getBotToken: () => (alerts.config && alerts.config.token) || '',
+  // Владелец задаётся списком положительных Telegram user id через запятую.
+  // В репозитории и коде личные id не храним. Если переменная не задана,
+  // релей пропускает события к шлюзу, где работает собственный allowedUserIds.
+  getAllowedUserIds: () => String(process.env.DSH_TG_RELAY_ALLOWED_USER_IDS || process.env.DSH_TG_RELAY_ALLOWED_IDS || '')
+    .split(/[^0-9]+/).map(Number)
+    .filter(n => Number.isSafeInteger(n) && n > 0 && n < 10000000000),
+  // id чата, который облачный BotCommands обслуживает (группа уведомлений).
+  getBotChatId: () => Number(alerts.config && alerts.config.target && alerts.config.target.id) || 0,
+  getBotUsername: () => (alerts.bot && alerts.bot.username) || '',
+});
 
 // Команды бота (/list, /today, /week, /help): сервер сам спрашивает Telegram,
 // что ему написали, и отвечает. Работает, пока запущен сервер.
@@ -184,6 +197,10 @@ const commands = new BotCommands({
   load: name => loadJson(name, null),
   save: (name, value) => saveJson(name, value),
   log,
+  // Объединённый режим: облачный опрос — единственный потребитель Telegram,
+  // а DSH получает свою копию событий и не конфликтует с ним за getUpdates.
+  onUpdates: updates => tgRelay.publish(updates),
+  shouldHandleUpdate: update => tgRelay.shouldBotCommandsHandle(update),
 });
 
 function log(...args) {
