@@ -433,7 +433,7 @@ await test('команда из Telegram: getUpdates с offset, ответ в т
   const menu = calls.find(c => c.api === 'setMyCommands');
   assert.ok(menu, 'меню команд должно ставиться через Bot API');
   assert.deepEqual(menu.params.commands.map(c => c.command), [
-    'start', 'list', 'today', 'week', 'region', 'status', 'refresh', 'key', 'topics', 'on', 'off', 'wake', 'help',
+    'start', 'list', 'today', 'week', 'region', 'status', 'refresh', 'key', 'topics', 'on', 'off', 'wake', 'shutdown', 'help',
   ]);
   for (const c of menu.params.commands) {
     assert.ok(c.description && c.description.length <= 256, 'у /' + c.command + ' должно быть описание');

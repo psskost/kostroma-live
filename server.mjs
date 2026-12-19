@@ -16,6 +16,7 @@ import { samePageRequest } from './lib/access.mjs';
 import { aiConfig } from './lib/ai.mjs';
 import { createWakeService } from './lib/wake.mjs';
 import { createTelegramRelay } from './lib/tg-relay.mjs';
+import { Presence } from './lib/presence.mjs';
 import {
   SCHEDULE_STATE_FILE, SCHEDULE_SUMMARY, WINDOW_START, WINDOW_END,
   loadScheduleState, planNextRun, applyScheduleSuccess, applyScheduleFailure,
@@ -147,6 +148,26 @@ const alerts = new Alerts({
 // Адрес, логин, пароль и MAC берутся из переменных окружения Bothost.
 const wakeService = createWakeService({ log });
 
+// Личные Telegram id владельцев (через запятую). Ими пользуются и релей, и
+// онлайн-статус: закреп «DSH на связи» и уведомление о загрузке ПК уходят
+// только владельцам, в их личный чат с ботом.
+function relayOwnerIds() {
+  return String(process.env.DSH_TG_RELAY_ALLOWED_USER_IDS || process.env.DSH_TG_RELAY_ALLOWED_IDS || '')
+    .split(/[^0-9]+/).map(Number)
+    .filter(n => Number.isSafeInteger(n) && n > 0 && n < 10000000000);
+}
+
+// Онлайн-статус домашнего DSH. Облако видит его по активности шлюза через
+// релей, держит закреплённое сообщение-статус вверху личного чата и очередь
+// одноразовых команд выключения для локального агента на ПК.
+const presence = new Presence({
+  getClient: () => alerts.client,
+  getOwnerIds: relayOwnerIds,
+  load: () => loadJson('presence.json', null),
+  save: value => saveJson('presence.json', value),
+  log,
+});
+
 // Единый Telegram-контур «Закупок Костромы»: облачный бот сам опрашивает
 // Telegram, а локальный DSH-шлюз получает входящие события из его очереди и
 // отвечает токеном этого же бота. Так вся переписка идёт через @kostroma_zakupki_bot:
@@ -157,12 +178,14 @@ const tgRelay = createTelegramRelay({
   // Владелец задаётся списком положительных Telegram user id через запятую.
   // В репозитории и коде личные id не храним. Если переменная не задана,
   // релей пропускает события к шлюзу, где работает собственный allowedUserIds.
-  getAllowedUserIds: () => String(process.env.DSH_TG_RELAY_ALLOWED_USER_IDS || process.env.DSH_TG_RELAY_ALLOWED_IDS || '')
-    .split(/[^0-9]+/).map(Number)
-    .filter(n => Number.isSafeInteger(n) && n > 0 && n < 10000000000),
+  getAllowedUserIds: relayOwnerIds,
   // id чата, который облачный BotCommands обслуживает (группа уведомлений).
   getBotChatId: () => Number(alerts.config && alerts.config.target && alerts.config.target.id) || 0,
   getBotUsername: () => (alerts.bot && alerts.bot.username) || '',
+  // Любой запрос шлюза DSH через релей — признак, что домашний ПК загружен.
+  onGatewayActivity: () => presence.noteActivity(),
+  // Очередь команд питания для локального агента: GET .../power/poll.
+  power: presence,
 });
 
 // Команды бота (/list, /today, /week, /help): сервер сам спрашивает Telegram,
@@ -193,7 +216,14 @@ const commands = new BotCommands({
   setKeyword: kw => applyKeyword(kw),
   setTopics: () => applyTopics(),
   setEnabled: enabled => alerts.setEnabled(enabled),
-  wake: () => wakeService.wake(),
+  wake: async () => {
+    const result = await wakeService.wake();
+    // Сообщаем владельцу в закреплённом статусе, что ПК пробуждается.
+    if (result && result.ok) { try { presence.noteWake(); } catch { /* статус не критичен для /wake */ } }
+    return result;
+  },
+  // /shutdown: одноразовая команда локальному агенту на ПК.
+  shutdown: () => presence.requestShutdown(),
   // /wake из личного чата владельца обрабатывает облако, даже когда DSH
   // на домашнем ПК спит. Список владельцев и проверку даёт тот же релей.
   isPrivateWakeOwner: msg => tgRelay.isOwnerPrivateWake(msg),
@@ -494,6 +524,7 @@ async function handler(req, res) {
       // Только «настроено/не настроено»: URL, логин, пароль и MAC в /health не отдаём.
       wake: wakeService.status(),
       tgRelay: tgRelay.status(),
+      presence: presence.status(),
     });
   }
 
@@ -700,7 +731,7 @@ function start(port, attempt = 0) {
       const t = seedBinding.target || {};
       console.log(`  привязка чата восстановлена из binding.json: «${t.title || t.id}»`);
     }
-    if (ast.configured && ast.target) console.log('  команды бота: /list, /today, /week, /status, /refresh, /key, /topics, /on, /off, /wake, /help');
+    if (ast.configured && ast.target) console.log('  команды бота: /list, /today, /week, /status, /refresh, /key, /topics, /on, /off, /wake, /shutdown, /help');
     const wake = wakeService.status();
     console.log(wake.configured ? '  пробуждение ПК (/wake): настроено, роутер Keenetic' : '  пробуждение ПК (/wake): выключено — ' + wake.reason);
     // Один безопасный GET при старте: в журнале Bothost сразу видно, что
@@ -738,6 +769,9 @@ function start(port, attempt = 0) {
     // Команды бота: long polling getUpdates. Отдельный цикл, чтобы ЕИС и Telegram
     // не мешали друг другу.
     commands.start();
+    // Онлайн-статус DSH: закреп в личке владельца и уведомление после загрузки ПК.
+    presence.start();
+    console.log('  онлайн-статус DSH: закреп «DSH на связи / офлайн» в личке владельца');
     // Планировщик: до 08:00 назначит 08:00; в окне догонит текущий слот, если
     // он ещё не обслужен; после 22:00 — завтра 08:00. Ручные запуски работают всегда.
     scheduleNext({ allowImmediate: true });
@@ -746,6 +780,7 @@ function start(port, attempt = 0) {
 
 function shutdown(signal) {
   commands.stop();
+  presence.stop();
   clearTimeout(timer);
   clearInterval(heartbeat);
   clearInterval(alertsTimer);

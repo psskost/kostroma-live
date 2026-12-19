@@ -292,6 +292,48 @@ try {
       await new Promise(resolve => s.close(resolve));
     }
   });
+await test('power/poll: локальный агент получает одноразовую команду выключения, чужой секрет — 404', async () => {
+  let command = { id: 'cmd-1', action: 'shutdown', at: 123 };
+  let activity = 0;
+  const relayPower = createTelegramRelay({ env: ENV, apiOrigin: upstreamOrigin, timeoutMs: 2500, power: { takePower: () => { const c = command; command = null; return c; } }, onGatewayActivity: () => { activity++; } });
+  const srv = http.createServer(async (req, res) => {
+    try { const handled = await relayPower.handle(req, res, new URL(req.url, 'http://127.0.0.1')); if (!handled) { res.writeHead(418); res.end('not relay'); } }
+    catch { if (!res.headersSent) res.writeHead(500); if (!res.writableEnded) res.end(); }
+  });
+  const port = await listen(srv);
+  try {
+    const bad = await request(`${RELAY_PATH}/wrong-secret/power/poll`, { port });
+    assert.equal(bad.status, 404);
+    const ok = await request(`${RELAY_PATH}/${SECRET}/power/poll`, { port });
+    assert.equal(ok.status, 200);
+    assert.deepEqual(JSON.parse(ok.body.toString('utf8')), { ok: true, command: { id: 'cmd-1', action: 'shutdown', at: 123 } });
+    const again = await request(`${RELAY_PATH}/${SECRET}/power/poll`, { port });
+    assert.deepEqual(JSON.parse(again.body.toString('utf8')), { ok: true, command: null }, 'команда одноразовая');
+    assert.equal(activity, 0, 'опрос локальным агентом — не активность DSH');
+    const api = await request(`${RELAY_PATH}/${SECRET}/bot${RELAY_PLACEHOLDER_TOKEN}/getMe`, { port, method: 'POST', body: '{}', headers: { 'Content-Type': 'application/json' } });
+    assert.equal(api.status, 200);
+    assert.equal(activity, 1, 'обращение шлюза к Bot API — активность DSH');
+  } finally { await new Promise(resolve => srv.close(resolve)); }
+  // Без очереди команд релей отвечает 503, а не падает.
+  const noPower = createTelegramRelay({ env: ENV, apiOrigin: upstreamOrigin });
+  const srv2 = http.createServer(async (req, res) => { const h = await noPower.handle(req, res, new URL(req.url, 'http://127.0.0.1')); if (!h) { res.writeHead(418); res.end(); } });
+  const port2 = await listen(srv2);
+  try { const r = await request(`${RELAY_PATH}/${SECRET}/power/poll`, { port: port2 }); assert.equal(r.status, 503); } finally { await new Promise(resolve => srv2.close(resolve)); }
+});
+
+await test('/shutdown и /wake в личке владельца — облачные команды; прочие личные — нет', () => {
+  const OWNER = 5777205844;
+  const relayOwner = createTelegramRelay({ env: ENV, apiOrigin: upstreamOrigin, getBotChatId: () => -5516571693, getAllowedUserIds: () => [OWNER], getBotUsername: () => 'kostroma_zakupki_bot' });
+  const msg = text => ({ from: { id: OWNER, is_bot: false }, chat: { id: OWNER, type: 'private' }, text });
+  assert.equal(relayOwner.isOwnerPrivateWake(msg('/wake')), true);
+  assert.equal(relayOwner.isOwnerPrivateWake(msg('/shutdown')), true);
+  assert.equal(relayOwner.isOwnerPrivateWake(msg('выключи компьютер')), true);
+  assert.equal(relayOwner.isOwnerPrivateWake(msg('/list')), false);
+  assert.equal(relayOwner.isOwnerPrivateWake(msg('/help')), false);
+  const stranger = { from: { id: 999, is_bot: false }, chat: { id: 999, type: 'private' }, text: '/shutdown' };
+  assert.equal(relayOwner.isOwnerPrivateWake(stranger), false, 'посторонний выключить ПК не может');
+});
+
 } finally {
   await new Promise(resolve => relayServer.close(resolve));
   await new Promise(resolve => upstream.close(resolve));

@@ -1,0 +1,274 @@
+// Проверки онлайн-статуса DSH и очереди выключения (Presence). Без сети:
+// Telegram-клиент подменяется заглушкой, время — управляемое.
+import assert from 'node:assert/strict';
+import { Presence, buildPresenceText, buildOnlineNotice, moscowHm, OFFLINE_AFTER_MS, WAKE_TIMEOUT_MS, POWER_TTL_MS } from '../lib/presence.mjs';
+
+let passed = 0;
+let failed = 0;
+async function test(name, fn) {
+  try {
+    const r = fn();
+    if (r && typeof r.then === 'function') await r;
+    passed++;
+    console.log('  ok   ' + name);
+  } catch (e) {
+    failed++;
+    console.log('  FAIL ' + name);
+    console.log('       ' + String(e && e.stack || e).split('\n').slice(0, 6).join('\n       '));
+  }
+}
+
+const OWNER = 5777205844;
+function fakeClient() {
+  const calls = [];
+  let nextId = 1000;
+  return {
+    calls,
+    async call(method, params) {
+      calls.push({ method, params: JSON.parse(JSON.stringify(params || {})) });
+      if (method === 'sendMessage') return { message_id: nextId++, chat: { id: params.chat_id } };
+      return true;
+    },
+  };
+}
+function make({ client = fakeClient(), owners = [OWNER], offlineAfterMs = 1000, wakeTimeoutMs = 5000, powerTtlMs = 500, saved = null } = {}) {
+  let now = 10_000_000;
+  const logs = [];
+  let stored = saved;
+  const presence = new Presence({
+    getClient: () => client,
+    getOwnerIds: () => owners,
+    load: () => stored,
+    save: v => { stored = JSON.parse(JSON.stringify(v)); },
+    log: s => logs.push(s),
+    now: () => now,
+    offlineAfterMs, wakeTimeoutMs, powerTtlMs,
+    startDelayMs: 0,
+  });
+  return { presence, client, logs, advance: ms => { now += ms; }, get stored() { return stored; } };
+}
+const texts = (client, method) => client.calls.filter(c => c.method === method).map(c => c.params.text || '');
+// noteWake/requestShutdown сами запускают tick() в фоне — даём ему завершиться.
+const settle = () => new Promise(r => setTimeout(r, 20));
+
+await test('тексты статуса понятные: онлайн, пробуждение, выключение, офлайн', () => {
+  assert.match(buildPresenceText('online', Date.now()), /DSH на связи/);
+  assert.match(buildPresenceText('waking', Date.now()), /Пробуждаю компьютер/);
+  assert.match(buildPresenceText('shutting_down', Date.now()), /Выключаю компьютер/);
+  assert.match(buildPresenceText('offline', Date.now()), /DSH офлайн/);
+  assert.match(buildPresenceText('offline', Date.now()), /\/wake/);
+  assert.match(buildOnlineNotice().text, /DSH на связи/);
+  assert.match(moscowHm(Date.parse('2026-12-19T18:26:32Z')), /^21:26$/);
+  assert.equal(OFFLINE_AFTER_MS >= 60_000, true);
+  assert.equal(WAKE_TIMEOUT_MS > OFFLINE_AFTER_MS, true);
+  assert.equal(POWER_TTL_MS <= 60_000, true);
+});
+
+await test('после задержки старта без активности — офлайн и закреп-подсказка', async () => {
+  const t = make();
+  await t.presence.tick();
+  assert.equal(t.presence.state.status, 'offline', 'после задержки старта без активности показываем офлайн');
+  // Офлайн-закреп создаётся, чтобы владелец видел состояние сразу после запуска.
+  assert.equal(texts(t.client, 'pinChatMessage').length, 1);
+  assert.match(texts(t.client, 'sendMessage').join(' '), /DSH офлайн/);
+});
+
+await test('гейтвей отметился → закреп «DSH на связи» и уведомление о загрузке', async () => {
+  const t = make();
+  await t.presence.tick(); // офлайн
+  t.client.calls.length = 0;
+  t.presence.noteActivity();
+  await t.presence.tick();
+  assert.equal(t.presence.state.status, 'online');
+  const edit = t.client.calls.find(c => c.method === 'editMessageText');
+  assert.ok(edit, 'закреплённое сообщение должно обновиться');
+  assert.equal(edit.params.chat_id, OWNER);
+  assert.match(edit.params.text, /DSH на связи/);
+  const pushes = t.client.calls.filter(c => c.method === 'sendMessage');
+  assert.equal(pushes.length, 1, 'после загрузки приходит одно уведомление');
+  assert.match(pushes[0].params.text, /DSH на связи/);
+  assert.match(pushes[0].params.text, /загрузился/);
+  assert.notEqual(pushes[0].params.disable_notification, true, 'уведомление о загрузке должно приходить со звуком');
+});
+
+await test('повторная активность не спамит: статус и закреп не меняются без причины', async () => {
+  const t = make();
+  t.presence.noteActivity();
+  await t.presence.tick();
+  t.client.calls.length = 0;
+  t.advance(500);
+  t.presence.noteActivity();
+  await t.presence.tick();
+  assert.equal(t.presence.state.status, 'online');
+  assert.equal(t.client.calls.length, 0, 'лишних запросов в Telegram быть не должно');
+});
+
+await test('активности нет дольше порога → 🔴 DSH офлайн, без push-уведомления', async () => {
+  const t = make();
+  t.presence.noteActivity();
+  await t.presence.tick();
+  t.client.calls.length = 0;
+  t.advance(1001);
+  await t.presence.tick();
+  assert.equal(t.presence.state.status, 'offline');
+  assert.equal(t.presence.isOnline(), false);
+  const edit = t.client.calls.find(c => c.method === 'editMessageText');
+  assert.ok(edit);
+  assert.match(edit.params.text, /DSH офлайн/);
+  assert.equal(t.client.calls.filter(c => c.method === 'sendMessage').length, 0, 'об офлайне отдельное сообщение не шлём');
+});
+
+await test('/wake: пока ПК спит — статус «пробуждаю», после загрузки — «на связи» и уведомление', async () => {
+  const t = make();
+  t.presence.noteActivity();
+  await t.presence.tick();
+  t.advance(2000); // ПК выключен, гейтвей пропал
+  await t.presence.tick();
+  assert.equal(t.presence.state.status, 'offline');
+  t.client.calls.length = 0;
+  t.presence.noteWake();
+  await settle();
+  assert.equal(t.presence.state.status, 'waking');
+  const edit = t.client.calls.find(c => c.method === 'editMessageText');
+  assert.match(edit.params.text, /Пробуждаю компьютер/);
+  assert.equal(t.client.calls.filter(c => c.method === 'sendMessage').length, 0, 'пока ПК грузится, push не нужен');
+  // Прошло 25 секунд — гейтвей появился.
+  t.client.calls.length = 0;
+  t.advance(25_000);
+  t.presence.noteActivity();
+  await t.presence.tick();
+  assert.equal(t.presence.state.status, 'online');
+  assert.match(t.client.calls.find(c => c.method === 'editMessageText').params.text, /DSH на связи/);
+  assert.equal(t.client.calls.filter(c => c.method === 'sendMessage').length, 1);
+  assert.match(t.client.calls.find(c => c.method === 'sendMessage').params.text, /загрузился/);
+});
+
+await test('/wake не сработал: через wakeTimeout статус возвращается в офлайн', async () => {
+  const t = make({ wakeTimeoutMs: 5000 });
+  t.presence.noteWake();
+  await settle();
+  assert.equal(t.presence.state.status, 'waking');
+  t.advance(5001);
+  await t.presence.tick();
+  assert.equal(t.presence.state.status, 'offline');
+  assert.match(texts(t.client, 'editMessageText').pop(), /DSH офлайн/);
+});
+
+await test('/wake на уже включённом ПК не сбивает статус онлайн', async () => {
+  const t = make();
+  t.presence.noteActivity();
+  await t.presence.tick();
+  t.presence.noteWake();
+  assert.equal(t.presence.state.status, 'online');
+});
+
+await test('/shutdown: команда одноразовая, при офлайне — отказ', async () => {
+  const t = make({ powerTtlMs: 500 });
+  assert.deepEqual(t.presence.requestShutdown(), { ok: false, code: 'offline' });
+  assert.equal(t.presence.takePower(), null);
+  t.presence.noteActivity();
+  await t.presence.tick();
+  t.client.calls.length = 0;
+  assert.deepEqual(t.presence.requestShutdown(), { ok: true });
+  await settle();
+  assert.equal(t.presence.state.status, 'shutting_down');
+  const edit = t.client.calls.find(c => c.method === 'editMessageText');
+  assert.match(edit.params.text, /Выключаю компьютер/);
+  const cmd = t.presence.takePower();
+  assert.equal(cmd.action, 'shutdown');
+  assert.equal(typeof cmd.id, 'string');
+  assert.equal(t.presence.takePower(), null, 'повторно команду не выполнить');
+  assert.equal(t.presence.state.power, null);
+});
+
+await test('/shutdown: просроченная команда не выполняется', async () => {
+  const t = make({ powerTtlMs: 500 });
+  t.presence.noteActivity();
+  await t.presence.tick();
+  t.presence.requestShutdown();
+  t.advance(501);
+  assert.equal(t.presence.takePower(), null, 'если агент не забрал вовремя, команда сгорает');
+});
+
+await test('/shutdown: если ПК не выключился, статус возвращается в онлайн', async () => {
+  const t = make({ powerTtlMs: 500 });
+  t.presence.noteActivity();
+  await t.presence.tick();
+  t.presence.requestShutdown();
+  await settle();
+  assert.equal(t.presence.state.status, 'shutting_down');
+  t.advance(100);
+  t.presence.takePower();
+  t.advance(1000); // агент будто бы не выполнил, гейтвей снова проявляет активность
+  t.presence.noteActivity();
+  await t.presence.tick();
+  assert.equal(t.presence.state.status, 'online');
+});
+
+await test('ошибка Telegram не ломает tick и повторяется на следующем цикле', async () => {
+  const client = { calls: 0, async call() { this.calls++; throw new Error('Telegram недоступен'); } };
+  const t = make({ client });
+  t.presence.noteActivity();
+  await t.presence.tick();
+  assert.equal(t.presence.state.status, 'online');
+  assert.equal(t.presence.state.lastPublishedStatus, 'unknown', 'неудачную публикацию повторим');
+  assert.ok(t.logs.some(l => /Telegram не принял/.test(l)));
+  const before = client.calls;
+  await t.presence.tick();
+  assert.ok(client.calls > before, 'на следующем тике попытка повторится');
+});
+
+await test('нескольким владельцам статус уходит каждому в личку; без владельцев — тихо', async () => {
+  const t = make({ owners: [OWNER, 123456789] });
+  t.presence.noteActivity();
+  await t.presence.tick();
+  const notices = t.client.calls.filter(c => c.method === 'sendMessage' && c.params.disable_notification !== true);
+  assert.deepEqual(notices.map(c => c.params.chat_id), [OWNER, 123456789]);
+  const pins = t.client.calls.filter(c => c.method === 'pinChatMessage');
+  assert.equal(pins.length, 2);
+  const none = make({ owners: [] });
+  none.presence.noteActivity();
+  await none.presence.tick();
+  assert.equal(none.client.calls.length, 0);
+});
+
+await test('состояние переживает перезапуск: закреп не пересоздаётся и не дублируется', async () => {
+  const t = make();
+  t.presence.noteActivity();
+  await t.presence.tick();
+  const saved = t.stored;
+  assert.ok(saved && saved.owners[String(OWNER)] && saved.owners[String(OWNER)].pinnedMessageId);
+  const again = make({ saved, client: fakeClient() });
+  again.presence.noteActivity();
+  await again.presence.tick();
+  assert.equal(again.client.calls.filter(c => c.method === 'sendMessage').length, 0, 'новый push после рестарта без потери связи не нужен');
+  assert.equal(again.client.calls.filter(c => c.method === 'pinChatMessage').length, 0, 'повторно не закрепляем');
+  assert.equal(again.client.calls.filter(c => c.method === 'editMessageText').length, 0, 'текст не изменился — не редактируем');
+});
+
+await test('если сообщение удалили, закреп создаётся заново', async () => {
+  const client = fakeClient();
+  const orig = client.call.bind(client);
+  let deleted = false;
+  client.call = async (method, params) => {
+    if (method === 'editMessageText' && deleted) { deleted = false; const e = new Error('Bad Request: message to edit not found'); e.code = 'message to edit not found'; throw e; }
+    return orig(method, params);
+  };
+  const t = make({ client });
+  t.presence.noteActivity();
+  await t.presence.tick();
+  t.client.calls.length = 0;
+  deleted = true;
+  t.advance(1000);
+  await t.presence.tick(); // офлайн: edit старого id падает → создаётся новое сообщение и закреп
+  assert.equal(t.presence.state.status, 'offline');
+  assert.equal(t.client.calls.filter(c => c.method === 'sendMessage').length, 1);
+  assert.equal(t.client.calls.filter(c => c.method === 'pinChatMessage').length, 1);
+});
+
+// ── итог ──────────────────────────────────────────────────────────────────────
+if (failed) {
+  console.log(`\nПРОВАЛЕНО: ${failed} из ${passed + failed}`);
+  process.exit(1);
+}
+console.log(`\nOK: ${passed} проверок онлайн-статуса и выключения`);

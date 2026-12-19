@@ -99,11 +99,12 @@ function makePoller({
   setTopics = null,
   setEnabled = null,
   wake = null,
+  shutdown = null,
   isPrivateWakeOwner = null,
 } = {}) {
   const files = {};
   const store = { pending, sent: [], getUpdates: [], menus: [], answers: [] };
-  const calls = { refresh: 0, keywords: [], topics: 0, enabled: [], wake: 0 };
+  const calls = { refresh: 0, keywords: [], topics: 0, enabled: [], wake: 0, shutdown: 0 };
   const runtimeState = runtime || {
     refreshing: false,
     error: null,
@@ -182,6 +183,7 @@ function makePoller({
     },
     setEnabled: async enabled => { calls.enabled.push(enabled); return setEnabled ? setEnabled(enabled) : { ok: true }; },
     wake: wake ? async () => { calls.wake += 1; return wake(); } : null,
+    shutdown: shutdown ? async () => { calls.shutdown += 1; return shutdown(); } : null,
     isPrivateWakeOwner,
     load: name => (name in files ? JSON.parse(JSON.stringify(files[name])) : null),
     save: (name, value) => { files[name] = JSON.parse(JSON.stringify(value)); },
@@ -738,7 +740,7 @@ await test('меню команд ставится один раз — Telegram 
   assert.equal(p.store.menus.length, 1, 'меню не должно переставляться каждый цикл');
   // Логичный порядок: старт и списки → поиск → управление → справка.
   assert.deepEqual(p.store.menus[0].map(c => c.command), [
-    'start', 'list', 'today', 'week', 'region', 'status', 'refresh', 'key', 'topics', 'on', 'off', 'wake', 'help',
+    'start', 'list', 'today', 'week', 'region', 'status', 'refresh', 'key', 'topics', 'on', 'off', 'wake', 'shutdown', 'help',
   ]);
 });
 
@@ -1303,10 +1305,85 @@ await test('все ответы бота — валидный Telegram HTML со
   }
 });
 
+
+// ── /shutdown: выключение ПК ────────────────────────────────────────────────
+await test('/shutdown и русские фразы распознаются, а однословное «выключи» остаётся уведомлениями', () => {
+  for (const text of ['/shutdown', '/offpc', '/poweroff', 'Выключи компьютер.', 'выключи комп', 'отключи пк', 'выключить компьютер']) {
+    const p = parseCommand(text);
+    assert.ok(p, text + ' должна быть командой');
+    assert.equal(p.name, 'shutdown', text);
+  }
+  assert.equal(parseCommand('/off').name, 'off');
+  assert.equal(parseCommand('выключи').name, 'off', 'однословное «выключи» — это уведомления');
+  assert.equal(parseCommand('выключи уведомления').name, 'off');
+});
+
+await test('/shutdown в личке владельца ставит команду выключения и отвечает по-человечески', async () => {
+  const OWNER = 5777205844;
+  const GROUP = -5516571693;
+  const allow = msg => msg.from && msg.from.id === OWNER && msg.chat && msg.chat.id === OWNER && msg.chat.type === 'private';
+  const p = await readyPoller({ targetId: GROUP, shutdown: async () => ({ ok: true }), isPrivateWakeOwner: allow });
+  p.store.pending.push(update(OWNER, '/shutdown', 4001, { from: { id: OWNER, is_bot: false, first_name: 'Павел' } }));
+  await p.bot.pollOnce({ timeout: 0 });
+  assert.equal(p.calls.shutdown, 1);
+  assert.equal(p.store.sent.length, 1);
+  assert.equal(p.store.sent[0].chatId, OWNER);
+  assert.match(p.store.sent[0].text, /Выключаю компьютер/);
+  assert.equal(p.bot.status().stats.shutdown, 1);
+  assert.equal(validateTelegramHtml(p.store.sent[0].text).ok, true);
+
+  p.store.pending.push(update(OWNER, 'Выключи компьютер', 4002, { from: { id: OWNER, is_bot: false, first_name: 'Павел' } }));
+  await p.bot.pollOnce({ timeout: 0 });
+  assert.equal(p.calls.shutdown, 2, 'русская фраза в личке тоже выключает');
+});
+
+await test('/shutdown в личке постороннего не выключает ПК', async () => {
+  const OWNER = 5777205844;
+  const GROUP = -5516571693;
+  const p = await readyPoller({ targetId: GROUP, shutdown: async () => ({ ok: true }), isPrivateWakeOwner: msg => msg.from && msg.from.id === OWNER && msg.chat && msg.chat.id === OWNER });
+  p.store.pending.push(update(999, '/shutdown', 4003, { from: { id: 999, is_bot: false, first_name: 'Чужой' } }));
+  await p.bot.pollOnce({ timeout: 0 });
+  assert.equal(p.calls.shutdown, 0);
+  assert.equal(p.store.sent.length, 0);
+  assert.equal(p.bot.status().stats.foreign, 1);
+});
+
+await test('/shutdown в группе уведомлений не выключает ПК', async () => {
+  const p = await readyPoller({ shutdown: async () => ({ ok: true }) });
+  p.store.pending.push(update(555, '/shutdown', 4004));
+  await p.bot.pollOnce({ timeout: 0 });
+  assert.equal(p.calls.shutdown, 0, 'в группе команда не должна ставить выключение');
+  assert.match(p.store.sent[0].text, /только в личном чате/);
+});
+
+await test('/shutdown объясняет, почему не получилось', async () => {
+  const OWNER = 5777205844;
+  const GROUP = -5516571693;
+  const owner = { from: { id: OWNER, is_bot: false, first_name: 'Павел' } };
+  const allow = msg => msg.from && msg.from.id === OWNER && msg.chat && msg.chat.id === OWNER && msg.chat.type === 'private';
+  const p = await readyPoller({ targetId: GROUP, shutdown: async () => ({ ok: false, code: 'offline' }), isPrivateWakeOwner: allow });
+  p.store.pending.push(update(OWNER, '/shutdown', 4005, owner));
+  await p.bot.pollOnce({ timeout: 0 });
+  assert.match(p.store.sent[0].text, /уже выключен или DSH/);
+  assert.equal(validateTelegramHtml(p.store.sent[0].text).ok, true);
+  const q = await readyPoller({ targetId: GROUP, isPrivateWakeOwner: allow });
+  q.store.pending.push(update(OWNER, '/shutdown', 4006, owner));
+  await q.bot.pollOnce({ timeout: 0 });
+  assert.match(q.store.sent[0].text, /пока не подключена/);
+  const r = await readyPoller({ targetId: GROUP, shutdown: async () => { throw new Error('сбой'); }, isPrivateWakeOwner: allow });
+  r.store.pending.push(update(OWNER, '/shutdown', 4007, owner));
+  await r.bot.pollOnce({ timeout: 0 });
+  assert.match(r.store.sent[0].text, /Не удалось выключить компьютер/);
+});
+
+await test('справка и незнакомая команда рассказывают про /shutdown', () => {
+  assert.match(buildHelpMessage({}).text, /\/shutdown/);
+  assert.match(buildUnknownCommandMessage().text, /\/shutdown/);
+});
+
 // ── итог ──────────────────────────────────────────────────────────────────────
 if (failed) {
   console.log(`\nПРОВАЛЕНО: ${failed} из ${passed + failed}`);
   process.exit(1);
 }
 console.log(`\nOK: ${passed} проверок команд в Telegram`);
-
