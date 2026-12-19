@@ -119,13 +119,22 @@ await test('сообщение о закупке содержит деньги, 
   assert.match(msg.text, /162,6 млн ₽/);
   assert.match(msg.text, /25\.12\.2026/);
   assert.match(msg.text, /&lt;Степаново — Буй&gt;/);
-  assert.match(msg.text, /44-ФЗ · № 0123456789/);
+  assert.match(msg.text, /44-ФЗ/);
+  assert.match(msg.text, /\n№ закупки: <code>0123456789<\/code>\n/, 'номер закупки — отдельной строкой');
   assert.equal(msg.replyMarkup.inline_keyboard[0][0].url, item.link);
+  assert.deepEqual(msg.replyMarkup.inline_keyboard[1][0].copy_text, { text: '0123456789' }, 'кнопка копирования номера');
   assert.ok(msg.text.length <= 4096);
 });
 
-await test('без ссылки кнопка не добавляется', () => {
+await test('без ссылки остаётся кнопка копирования номера', () => {
   const msg = buildPurchaseMessage({ num: '1', object: 'дорога', deadline: '01.01.2027' });
+  assert.equal(msg.replyMarkup.inline_keyboard.length, 1);
+  assert.equal(msg.replyMarkup.inline_keyboard[0][0].url, undefined);
+  assert.deepEqual(msg.replyMarkup.inline_keyboard[0][0].copy_text, { text: '1' });
+});
+
+await test('без ссылки и без номера клавиатуры нет', () => {
+  const msg = buildPurchaseMessage({ object: 'дорога', deadline: '01.01.2027' });
   assert.equal(msg.replyMarkup, null);
 });
 
@@ -174,6 +183,16 @@ await test('зимняя закупка города Костромы показ
   assert.match(list, /Тема: Зимнее содержание · Регион: г\. Кострома/);
 });
 
+await test('в списке номер закупки — отдельной строкой, а не в подписи', () => {
+  const item = {
+    num: 'D1', law: '44-ФЗ', object: 'Ремонт дороги', regionTitle: 'Костромская область',
+    topicTitles: ['Дороги'], price: 1000, deadline: '20.12.2026', link: 'https://x/d1',
+  };
+  const text = buildListMessages([item], { now: new Date(2026, 11, 13, 10, 0, 0).getTime() })[0].text;
+  assert.match(text, /\n№ закупки: <code>D1<\/code>\n/);
+  assert.ok(!text.includes('· № D1'), 'номер не в строке темы/закона');
+});
+
 await test('очень длинное название не выходит за лимит Telegram (4096)', () => {
   const msg = buildPurchaseMessage({
     num: '1',
@@ -197,7 +216,7 @@ await test('сообщение о закупке оформлено блокам
   };
   const msg = buildPurchaseMessage(item, { now, keyword: 'ремонт автомобильных дорог' });
   // Заголовок с эмодзи и жирным, подзаголовок курсивом, разделитель.
-  assert.match(msg.text, /^<b>🆕 Новая закупка · Костромская область<\/b>\n<i>Тема: Дороги · 44-ФЗ · № 0123456789<\/i>\n/);
+  assert.match(msg.text, /^<b>🆕 Новая закупка · Костромская область<\/b>\n<i>Тема: Дороги · 44-ФЗ<\/i>\n№ закупки: <code>0123456789<\/code>\n/);
   assert.match(msg.text, /\n━━━━━━━━━━━━━━━\n\n/);
   // У каждого блока — своя жирная подпись, значение с новой строки.
   assert.match(msg.text, /\n<b>Объект<\/b>\nКапитальный ремонт/);

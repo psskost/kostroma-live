@@ -305,7 +305,14 @@
   .law223{color:var(--purple-ink);background:rgba(var(--purple-rgb),.14);border-color:rgba(var(--purple-rgb),.28)}
   .stage-badge{color:var(--muted);background:rgba(var(--ink-rgb),.06);border-color:rgba(var(--ink-rgb),.08);text-transform:none;letter-spacing:0;font-weight:600}
   .new-badge{color:var(--accent-ink);background:rgba(var(--accent-rgb),.16);border-color:rgba(var(--accent-rgb),.35)}
-  .num{margin-left:auto;font-size:11.5px;color:var(--muted-2);font-variant-numeric:tabular-nums;letter-spacing:.01em}
+  .numrow{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:11px}
+  .num-label{font-size:10.5px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted-2);white-space:nowrap}
+  .num-code{font-family:ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace;font-size:13px;font-weight:600;color:var(--text);font-variant-numeric:tabular-nums;letter-spacing:.02em;overflow-wrap:anywhere;user-select:all;-webkit-user-select:all;padding:2px 7px;border-radius:7px;background:rgba(var(--ink-rgb),.055);border:1px solid var(--line)}
+  .num-copy{display:inline-flex;align-items:center;gap:5px;margin-left:auto;padding:4px 11px;border-radius:999px;border:1px solid var(--line-strong);background:rgba(var(--accent-rgb),.10);color:var(--text);font:inherit;font-size:11.5px;font-weight:600;cursor:pointer;white-space:nowrap;transition:background .16s,border-color .16s,color .16s}
+  .num-copy svg{width:12px;height:12px;flex:0 0 auto}
+  .num-copy:hover{background:rgba(var(--accent-rgb),.2);border-color:rgba(var(--accent-rgb),.5)}
+  .num-copy:active{transform:translateY(1px)}
+  .num-copy.done{color:rgb(var(--green-rgb));border-color:rgba(var(--green-rgb),.55);background:rgba(var(--green-rgb),.12)}
   .object{margin:11px 0 9px;font-size:16.5px;line-height:1.34;font-weight:650;letter-spacing:-.01em;overflow-wrap:anywhere}
   .customer{display:flex;align-items:flex-start;gap:7px;font-size:13px;color:var(--muted);line-height:1.4;overflow-wrap:anywhere}
   .customer svg{width:14px;height:14px;flex:0 0 auto;margin-top:2px;color:var(--muted-2)}
@@ -349,7 +356,7 @@
   @media (max-width:560px){
     .wrap{padding:20px 14px 48px}
     .facts{grid-template-columns:1fr 1fr}
-    .num{margin-left:0;width:100%}
+    .num-copy{margin-left:0}
   }
 </style>
 </head>
@@ -919,8 +926,22 @@
     </div>`;
   }
 
-  function cardHtml(x) {
-    const lawClass = x.law === '223-ФЗ' ? 'law223' : 'law44';
+  // Номер закупки — отдельной строкой: моноширинный код плюс кнопка копирования.
+  // «Где есть номер» — показываем только у закупок, у которых он действительно есть.
+  function numBlock(x) {
+    if (!x || !x.num) return '';
+    const num = String(x.num);
+    return `<div class="numrow">
+      <span class="num-label">№ закупки</span>
+      <code class="num-code">${esc(num)}</code>
+      <button type="button" class="num-copy" data-copy="${esc(num)}" title="Скопировать номер закупки в буфер обмена" aria-label="Скопировать номер закупки ${esc(num)}">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>
+        <span class="num-copy-text">Скопировать</span>
+      </button>
+    </div>`;
+  }
+
+  function cardHtml(x) {    const lawClass = x.law === '223-ФЗ' ? 'law223' : 'law44';
     const lawText = x.law || 'закупка';
     const dl = x.deadline || '';
     let dlClass = 'muted';
@@ -946,8 +967,8 @@
         <div class="card-head">
           <span class="badge ${lawClass}">${esc(lawText)}</span>
           ${regionBadge}${topicBadges}${aiBadgeHtml(x)}${stageBadge}${newBadge}
-          <span class="num">№ ${esc(x.num)}</span>
         </div>
+        ${numBlock(x)}
         <h2 class="object">${esc(x.object || 'Объект закупки не указан')}</h2>
         <div class="customer">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 21V9l8-5 8 5v12"/><path d="M9 21v-6h6v6"/><path d="M4 21h16"/></svg>
@@ -1002,10 +1023,10 @@
       <div class="ahead">
         ${x.law ? `<span class="badge ${lawClass}">${esc(x.law)}</span>` : ''}
         ${tags.length ? `<span>${esc(tags.join(' · '))}</span>` : ''}
-        <span>№ ${esc(x.num)}</span>
         ${aiBadgeHtml(x)}
         ${x.reason ? `<span class="areason">${esc(x.reason)}</span>` : ''}
       </div>
+      ${numBlock(x)}
       <div class="aobj">${esc(x.object || 'Объект закупки не указан')}</div>
       ${aiLineHtml(x, true)}
       <div class="afoot">
@@ -1561,8 +1582,52 @@
   });
   els.keyword.addEventListener('keydown', e => { if (e.key === 'Enter') els.applyKeyword.click(); });
 
-  els.regionChips.addEventListener('click', e => {
-    const btn = e.target.closest('.chip-btn');
+  // Копирование номера закупки: Clipboard API, а на http/file:// — запасной путь
+  // через скрытую textarea и execCommand. Клик по кнопке не должен уводить со страницы.
+  function fallbackCopy(value) {
+    return new Promise((resolve, reject) => {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = value;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed'; ta.style.top = '0'; ta.style.left = '-9999px';
+        document.body.appendChild(ta);
+        ta.focus(); ta.select(); ta.setSelectionRange(0, value.length);
+        const ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+        if (ok) resolve(); else reject(new Error('copy failed'));
+      } catch (e) { reject(e); }
+    });
+  }
+  function copyToClipboard(text) {
+    const value = String(text == null ? '' : text);
+    if (navigator.clipboard && window.isSecureContext) {
+      return navigator.clipboard.writeText(value).catch(() => fallbackCopy(value));
+    }
+    return fallbackCopy(value);
+  }
+  document.addEventListener('click', async (e) => {
+    const btn = e.target && e.target.closest ? e.target.closest('.num-copy') : null;
+    if (!btn) return;
+    const num = btn.getAttribute('data-copy') || '';
+    if (!num) return;
+    const label = btn.querySelector('.num-copy-text');
+    try {
+      await copyToClipboard(num);
+      btn.classList.add('done');
+      if (label) label.textContent = 'Скопировано';
+      toast('Номер закупки скопирован: ' + num);
+      clearTimeout(btn._copyTimer);
+      btn._copyTimer = setTimeout(() => {
+        btn.classList.remove('done');
+        if (label) label.textContent = 'Скопировать';
+      }, 2000);
+    } catch (err) {
+      toast('Не удалось скопировать — выделите номер и нажмите Ctrl+C');
+    }
+  });
+
+  els.regionChips.addEventListener('click', e => {    const btn = e.target.closest('.chip-btn');
     if (!btn) return;
     S.region = btn.dataset.region || '';
     renderFilters();
