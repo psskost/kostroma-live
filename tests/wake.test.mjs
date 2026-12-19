@@ -53,7 +53,7 @@ await test('wakeConfig не принимает чужой протокол и л
 });
 
 // ── локальный «роутер» ────────────────────────────────────────────────────────
-const router = { requests: [], challenges: new Set(), reply: null, reject: false };
+const router = { requests: [], challenges: new Set(), reply: null, reject: false, failChallenges: 0 };
 const server = http.createServer((req, res) => {
   const chunks = [];
   req.on('data', c => chunks.push(c));
@@ -66,6 +66,10 @@ const server = http.createServer((req, res) => {
       res.end(text);
     };
     if (req.url === '/auth' && req.method === 'GET') {
+      if (router.failChallenges > 0) {
+        router.failChallenges--;
+        return send(502, { error: 'temporary tunnel failure' });
+      }
       const challenge = crypto.randomBytes(16).toString('hex');
       router.challenges.add(challenge);
       return send(401, { error: 'auth required' }, {
@@ -154,6 +158,37 @@ try {
     assert.deepEqual(result, { ok: false, code: 'unavailable' });
     assert.match(logs.join('\n'), /auth, unavailable/);
     assert.equal(logs.join('\n').includes(PASSWORD), false);
+  });
+
+  await test('временный сбой KeenDNS: /wake повторяет попытку и всё-таки будит ПК', async () => {
+    router.requests.length = 0;
+    router.failChallenges = 1;
+    const logs = [];
+    try {
+      const service = createWakeService({ env, log: s => logs.push(s), timeoutMs: 3000, retryDelayMs: 1 });
+      const result = await service.wake();
+      assert.equal(result.ok, true);
+      assert.deepEqual(router.requests.map(r => r.method + ' ' + r.path), [
+        'GET /auth', 'GET /auth', 'POST /auth', 'POST /rci/ip/hotspot/wake',
+      ]);
+      assert.match(logs.join('\n'), /временная ошибка bad_response, повтор 2\/3/);
+      assert.match(logs.join('\n'), /роутер подтвердил отправку/);
+      assert.equal(logs.join('\n').includes(PASSWORD), false);
+    } finally { router.failChallenges = 0; }
+  });
+
+  await test('постоянный сбой KeenDNS: число попыток ограничено, ошибка честная', async () => {
+    router.requests.length = 0;
+    router.failChallenges = 10;
+    const logs = [];
+    try {
+      const service = createWakeService({ env, log: s => logs.push(s), timeoutMs: 3000, attempts: 3, retryDelayMs: 1 });
+      const result = await service.wake();
+      assert.deepEqual(result, { ok: false, code: 'bad_response' });
+      assert.equal(router.requests.length, 3);
+      assert.match(logs.join('\n'), /повтор 3\/3/);
+      assert.match(logs.join('\n'), /не удалось \(auth, bad_response\)/);
+    } finally { router.failChallenges = 0; }
   });
 } finally {
   await new Promise(resolve => server.close(resolve));
