@@ -329,9 +329,29 @@ await test('длинный перечень сроков режется по л�
   const all = msgs.map(m => m.text).join('\n');
   for (let i = 1; i <= 40; i++) assert.match(all, new RegExp('№' + i + '\\b'));
   assert.match(msgs[1].text, /Сроки · продолжение/);
-  // Кнопки областей и режимов — только под последним сообщением.
-  assert.equal(msgs[msgs.length - 1].replyMarkup != null, true);
-  assert.equal(msgs[0].replyMarkup, undefined);
+  // Под каждым сообщением — кнопки вопросов для закупок этого сообщения;
+  // кнопки областей и режимов — только под последним.
+  const seen = [];
+  for (const m of msgs) {
+    const nums = [...m.text.matchAll(/(?:^|\n)(\d+)\. <b>/g)].map(x => Number(x[1]));
+    assert.ok(nums.length > 0, 'в сообщении должна быть хотя бы одна закупка');
+    const rows = m.replyMarkup && m.replyMarkup.inline_keyboard;
+    assert.ok(Array.isArray(rows) && rows.length > 0, 'под каждым сообщением есть кнопки');
+    const isAsk = row => row.length === 1 && String(row[0].callback_data || '').startsWith('ask:');
+    const askRows = rows.filter(isAsk);
+    assert.deepEqual(askRows.map(row => row[0].callback_data), nums.map(n => 'ask:N' + n), 'кнопки вопросов — ровно к закупкам этого сообщения');
+    askRows.forEach((row, k) => assert.equal(row[0].text, '💬 Задать вопрос по закупке № ' + nums[k]));
+    const other = rows.filter(row => !isAsk(row));
+    if (m === msgs[msgs.length - 1]) {
+      assert.ok(other.length >= 3, 'под последним сообщением — кнопки областей и режимов');
+      assert.equal(other[0][1].callback_data, 'nav:today:all');
+    } else {
+      assert.equal(other.length, 0, 'кнопки областей и режимов — только под последним сообщением');
+    }
+    seen.push(...askRows.map(row => row[0].callback_data));
+  }
+  assert.equal(seen.length, 40, 'по кнопке вопроса на каждую закупку');
+  assert.equal(new Set(seen).size, 40, 'дублей нет');
   assert.match(all, /\n━━━━━━━━━━━━━━━\n\n2\. <b>/);
 });
 

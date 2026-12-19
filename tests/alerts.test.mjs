@@ -355,19 +355,24 @@ await test('список закупок: заголовок, деньги, ср�
   assert.match(text, /href="https:\/\/x\/1"/);
   assert.ok(text.length <= 4096);
   const kb = msgs[0].replyMarkup && msgs[0].replyMarkup.inline_keyboard;
-  assert.ok(kb, 'под списком должны быть кнопки выбора области');
-  // Сверху — переключатель режима (сейчас / сегодня / 7 дней), ниже — области.
+  assert.ok(kb, 'под списком должны быть кнопки вопросов и выбора области');
+  // Сверху — по кнопке вопроса на каждую закупку этого сообщения, ниже — режим и области.
   assert.deepEqual(kb.flat().map(b => b.callback_data), [
+    'ask:A1', 'ask:A2',
     'nav:list:all', 'nav:today:all', 'nav:week:all',
     'reg:list:all', 'reg:list:kostroma', 'reg:list:yaroslavl', 'reg:list:ivanovo',
   ]);
-  assert.equal(kb[0][0].text, '✓ 📋 Сейчас');
-  assert.equal(kb[0][1].text, '⏳ Сегодня');
-  assert.equal(kb[0][2].text, '📅 7 дней');
-  assert.equal(kb[1][0].text, '✓ Все (2)');
-  assert.equal(kb[1][1].text, 'Кострома (1)');
-  assert.equal(kb[2][0].text, 'Ярославль (1)');
-  assert.equal(kb[2][1].text, 'Иваново (0)');
+  assert.deepEqual(kb.slice(0, 2), [
+    [{ text: '💬 Задать вопрос по закупке № 1', callback_data: 'ask:A1' }],
+    [{ text: '💬 Задать вопрос по закупке № 2', callback_data: 'ask:A2' }],
+  ]);
+  assert.equal(kb[2][0].text, '✓ 📋 Сейчас');
+  assert.equal(kb[2][1].text, '⏳ Сегодня');
+  assert.equal(kb[2][2].text, '📅 7 дней');
+  assert.equal(kb[3][0].text, '✓ Все (2)');
+  assert.equal(kb[3][1].text, 'Кострома (1)');
+  assert.equal(kb[4][0].text, 'Ярославль (1)');
+  assert.equal(kb[4][1].text, 'Иваново (0)');
 });
 
 await test('пустой список — одно сообщение с объяснением', () => {
@@ -392,15 +397,88 @@ await test('длинный список режется по лимиту Telegra
     const v = validateTelegramHtml(m.text);
     assert.ok(v.ok, 'обрезка списка сломала HTML: ' + v.errors.join('; '));
   }
-  // Кнопки областей и режимов — только под последним сообщением списка.
-  assert.equal(msgs[msgs.length - 1].replyMarkup != null, true);
-  assert.equal(msgs[0].replyMarkup, undefined);
+  // Под каждым сообщением — кнопки вопросов только для тех закупок, которые
+  // попали именно в это сообщение; кнопки областей и режимов — только под последним.
+  const askSeen = [];
+  for (const m of msgs) {
+    const nums = [...m.text.matchAll(/(?:^|\n)(\d+)\. <b>/g)].map(x => Number(x[1]));
+    assert.ok(nums.length > 0, 'в сообщении должна быть хотя бы одна закупка');
+    const rows = m.replyMarkup && m.replyMarkup.inline_keyboard;
+    assert.ok(Array.isArray(rows) && rows.length > 0, 'под каждым сообщением есть кнопки');
+    const isAsk = row => row.length === 1 && String(row[0].callback_data || '').startsWith('ask:');
+    const askRows = rows.filter(isAsk);
+    assert.deepEqual(askRows.map(row => row[0].callback_data), nums.map(n => 'ask:N' + (n - 1)), 'кнопки вопросов — ровно к закупкам этого сообщения');
+    askRows.forEach((row, k) => {
+      assert.equal(row[0].text, '💬 Задать вопрос по закупке № ' + nums[k]);
+      assert.ok(Buffer.byteLength(row[0].callback_data) <= 64, 'callback_data влезает в лимит Telegram 64 байта');
+    });
+    const other = rows.filter(row => !isAsk(row));
+    if (m === msgs[msgs.length - 1]) {
+      assert.ok(other.length >= 3, 'под последним сообщением остаются кнопки областей и режимов');
+      assert.equal(other[0][0].callback_data, 'nav:list:all');
+    } else {
+      assert.equal(other.length, 0, 'кнопки областей и режимов — только под последним сообщением');
+    }
+    askSeen.push(...askRows.map(row => row[0].callback_data));
+  }
+  assert.equal(askSeen.length, 50, 'по одной кнопке вопроса на каждую закупку');
+  assert.equal(new Set(askSeen).size, 50, 'дублей кнопок нет');
   const joined = msgs.map(m => m.text).join('\n');
   assert.match(joined, /продолжение/, 'продолжение подписано');
   assert.match(joined, /50\. <b>/, 'пятьдесятая закупка не потерялась');
   // Каждая закупка на месте, а между ними — разделитель.
   for (let i = 1; i <= 50; i++) assert.match(joined, new RegExp('(^|\\n)' + i + '\\. <b>'));
   assert.match(joined, /\n━━━━━━━━━━━━━━━\n\n2\. <b>/);
+});
+
+await test('сроки «сегодня», «7 дней» и фильтр по области: кнопки вопросов — к показанным закупкам', () => {
+  const now = new Date(2026, 11, 13, 10, 0, 0).getTime();
+  const items = [
+    { num: 'A1', object: 'Ремонт дороги', deadline: '13.12.2026', link: 'https://x/1', price: 1000, region: 'kostroma', regionTitle: 'Костромская область' },
+    { num: 'A2', object: 'Ремонт моста', deadline: '14.12.2026', link: 'https://x/2', price: 2000, region: 'yaroslavl', regionTitle: 'Ярославская область' },
+    { num: 'A3', object: 'Ремонт тротуара', deadline: '19.12.2026', link: 'https://x/3', price: 3000, region: 'ivanovo', regionTitle: 'Ивановская область' },
+    { num: 'A4', object: 'Ремонт забора', deadline: '20.12.2026', link: 'https://x/4', price: 4000, region: 'kostroma', regionTitle: 'Костромская область' },
+  ];
+  // Сегодня и завтра: срок сегодня (0 дней) или завтра (1 день).
+  const today = buildDeadlineMessages(items, { now, days: 1, kind: 'today' });
+  assert.equal(today.length, 1);
+  const kbToday = today[0].replyMarkup.inline_keyboard;
+  assert.deepEqual(kbToday.slice(0, 2), [
+    [{ text: '💬 Задать вопрос по закупке № 1', callback_data: 'ask:A1' }],
+    [{ text: '💬 Задать вопрос по закупке № 2', callback_data: 'ask:A2' }],
+  ]);
+  // Следом — кнопки режимов и областей: они не сдвигаются и не теряются.
+  assert.equal(kbToday[2][1].callback_data, 'nav:today:all');
+  assert.equal(kbToday[2][1].text, '✓ ⏳ Сегодня');
+
+  // Ближайшие 7 дней: дни 0–6, то есть A1, A2 и A3, но не A4.
+  const week = buildDeadlineMessages(items, { now, days: 6, kind: 'week' });
+  assert.equal(week.length, 1);
+  const kbWeek = week[0].replyMarkup.inline_keyboard;
+  assert.deepEqual(kbWeek.slice(0, 3).map(row => row[0].callback_data), ['ask:A1', 'ask:A2', 'ask:A3']);
+  assert.equal(kbWeek[3][2].callback_data, 'nav:week:all');
+  assert.equal(kbWeek[3][2].text, '✓ 📅 7 дней');
+
+  // Список с фильтром по области: кнопка ведёт на закупку этой области, а
+  // нумерация кнопок совпадает с нумерацией пунктов в отфильтрованном списке.
+  const filtered = buildListMessages(items, { now, region: 'kostroma' });
+  assert.equal(filtered.length, 1);
+  const kbFiltered = filtered[0].replyMarkup.inline_keyboard;
+  assert.deepEqual(kbFiltered.slice(0, 2), [
+    [{ text: '💬 Задать вопрос по закупке № 1', callback_data: 'ask:A1' }],
+    [{ text: '💬 Задать вопрос по закупке № 2', callback_data: 'ask:A4' }],
+  ]);
+  assert.equal(kbFiltered[2][0].callback_data, 'nav:list:kostroma');
+
+  // /list по области: только одна закупка — одна кнопка вопроса.
+  const single = buildListMessages(items, { now, region: 'ivanovo' });
+  assert.deepEqual(single[0].replyMarkup.inline_keyboard[0], [{ text: '💬 Задать вопрос по закупке № 1', callback_data: 'ask:A3' }]);
+
+  // Пустой список: кнопок вопросов нет, остаются только режимы и области.
+  const empty = buildListMessages([], { now });
+  const kbEmpty = empty[0].replyMarkup.inline_keyboard;
+  assert.equal(kbEmpty.flat().some(b => String(b.callback_data || '').startsWith('ask:')), false);
+  assert.equal(kbEmpty[0][0].callback_data, 'nav:list:all');
 });
 
 await test('кнопка «Прислать список» не меняет журнал отправленного', async () => {
