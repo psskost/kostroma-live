@@ -101,6 +101,7 @@ function makePoller({
   wake = null,
   shutdown = null,
   isPrivateWakeOwner = null,
+  getOwnerIds = null,
 } = {}) {
   const files = {};
   const store = { pending, sent: [], getUpdates: [], menus: [], answers: [] };
@@ -185,6 +186,7 @@ function makePoller({
     wake: wake ? async () => { calls.wake += 1; return wake(); } : null,
     shutdown: shutdown ? async () => { calls.shutdown += 1; return shutdown(); } : null,
     isPrivateWakeOwner,
+    getOwnerIds,
     load: name => (name in files ? JSON.parse(JSON.stringify(files[name])) : null),
     save: (name, value) => { files[name] = JSON.parse(JSON.stringify(value)); },
     log: () => {},
@@ -1241,6 +1243,31 @@ await test('/wake в личке владельца срабатывает, ко�
   assert.equal(p.bot.status().stats.foreign, 1);
 });
 
+await test('/wake в группе «Закупки кострома» от владельца будит ПК и отвечает туда же', async () => {
+  const OWNER = 5777205844;
+  const GROUP = -5516571693;
+  const p = await readyPoller({ targetId: GROUP, getOwnerIds: () => [OWNER], wake: async () => ({ ok: true }) });
+  p.store.pending.push(update(GROUP, '/wake', 3010, { from: { id: OWNER, is_bot: false, first_name: 'Павел' } }));
+  await p.bot.pollOnce({ timeout: 0 });
+  assert.equal(p.calls.wake, 1);
+  assert.equal(p.store.sent.length, 1);
+  assert.equal(p.store.sent[0].chatId, GROUP, 'ответ на /wake приходит в ту же группу');
+  assert.match(p.store.sent[0].text, /Бужу компьютер/);
+  assert.equal(p.bot.status().stats.wake, 1);
+});
+
+await test('/wake в группе от постороннего не будит ПК', async () => {
+  const OWNER = 5777205844;
+  const GROUP = -5516571693;
+  const p = await readyPoller({ targetId: GROUP, getOwnerIds: () => [OWNER], wake: async () => ({ ok: true }) });
+  p.store.pending.push(update(GROUP, '/wake', 3011, { from: { id: 999, is_bot: false, first_name: 'Чужой' } }));
+  await p.bot.pollOnce({ timeout: 0 });
+  assert.equal(p.calls.wake, 0);
+  assert.equal(p.store.sent.length, 1);
+  assert.match(p.store.sent[0].text, /Только для владельца бота/);
+  assert.equal(p.bot.status().stats.wake, 0);
+});
+
 await test('/wake в личке постороннего не запускает роутер', async () => {
   const OWNER = 5777205844;
   const GROUP = -5516571693;
@@ -1348,12 +1375,31 @@ await test('/shutdown в личке постороннего не выключа
   assert.equal(p.bot.status().stats.foreign, 1);
 });
 
-await test('/shutdown в группе уведомлений не выключает ПК', async () => {
-  const p = await readyPoller({ shutdown: async () => ({ ok: true }) });
-  p.store.pending.push(update(555, '/shutdown', 4004));
+await test('/shutdown в группе «Закупки кострома» от владельца выключает ПК и отвечает туда же', async () => {
+  const OWNER = 5777205844;
+  const GROUP = -5516571693;
+  const p = await readyPoller({ targetId: GROUP, getOwnerIds: () => [OWNER], shutdown: async () => ({ ok: true }) });
+  p.store.pending.push(update(GROUP, '/shutdown', 4004, { from: { id: OWNER, is_bot: false, first_name: 'Павел' }, chat: { id: GROUP, type: 'supergroup', title: 'Закупки кострома' } }));
   await p.bot.pollOnce({ timeout: 0 });
-  assert.equal(p.calls.shutdown, 0, 'в группе команда не должна ставить выключение');
-  assert.match(p.store.sent[0].text, /только в личном чате/);
+  assert.equal(p.calls.shutdown, 1, 'в группе уведомлений владелец может выключить ПК');
+  assert.equal(p.store.sent.length, 1);
+  assert.equal(p.store.sent[0].chatId, GROUP, 'ответ приходит в ту же группу');
+  assert.match(p.store.sent[0].text, /Выключаю компьютер/);
+  assert.equal(p.bot.status().stats.shutdown, 1);
+  assert.equal(validateTelegramHtml(p.store.sent[0].text).ok, true);
+});
+
+await test('/shutdown в группе от постороннего не выключает ПК', async () => {
+  const OWNER = 5777205844;
+  const GROUP = -5516571693;
+  const p = await readyPoller({ targetId: GROUP, getOwnerIds: () => [OWNER], shutdown: async () => ({ ok: true }) });
+  p.store.pending.push(update(GROUP, '/shutdown', 4004, { from: { id: 999, is_bot: false, first_name: 'Чужой' } }));
+  await p.bot.pollOnce({ timeout: 0 });
+  assert.equal(p.calls.shutdown, 0, 'посторонний не должен выключать ПК');
+  assert.equal(p.store.sent.length, 1);
+  assert.equal(p.store.sent[0].chatId, GROUP);
+  assert.match(p.store.sent[0].text, /Только для владельца бота/);
+  assert.equal(p.bot.status().stats.shutdown, 0);
 });
 
 await test('/shutdown объясняет, почему не получилось', async () => {
@@ -1379,6 +1425,75 @@ await test('/shutdown объясняет, почему не получилось
 await test('справка и незнакомая команда рассказывают про /shutdown', () => {
   assert.match(buildHelpMessage({}).text, /\/shutdown/);
   assert.match(buildUnknownCommandMessage().text, /\/shutdown/);
+});
+
+// ── кнопка «Задать вопрос по закупке» ──────────────────────────────────────────
+const ASK_OWNER = 5777205844;
+const ASK_GROUP = -5516571693;
+function askCallbackUpdate({ from = ASK_OWNER, chatId = ASK_GROUP, data = 'ask:A3', callbackId = 'ask-cb' } = {}) {
+  seq += 1;
+  const id = 1000 + seq;
+  return {
+    update_id: id,
+    callback_query: {
+      id: callbackId,
+      from: { id: from, is_bot: false, first_name: 'Павел', username: 'owner' },
+      message: { message_id: id, date: Math.floor(NOW / 1000), chat: { id: chatId, type: chatId > 0 ? 'private' : 'group', title: 'Закупки кострома' }, text: 'Новая закупка' },
+      data,
+    },
+  };
+}
+
+await test('кнопка «Задать вопрос» присылает в тот же чат приглашение с номером и закупкой', async () => {
+  const p = await readyPoller({ targetId: ASK_GROUP, getOwnerIds: () => [ASK_OWNER] });
+  p.store.pending.push(askCallbackUpdate({ data: 'ask:A3', callbackId: 'ask1' }));
+  const r = await p.bot.pollOnce({ timeout: 0 });
+  assert.equal(r.handled, 1);
+  assert.equal(p.store.answers.length, 1);
+  assert.equal(p.store.answers[0].callbackQueryId, 'ask1');
+  assert.match(p.store.answers[0].text, /ответом на сообщение/);
+  assert.equal(p.store.sent.length, 1);
+  assert.equal(p.store.sent[0].chatId, ASK_GROUP, 'приглашение — в тот же чат, где нажали кнопку');
+  assert.match(p.store.sent[0].text, /💬 Вопрос по закупке/);
+  assert.match(p.store.sent[0].text, /№ закупки: <code>A3<\/code>/);
+  assert.match(p.store.sent[0].text, /Ремонт тротуара/);
+  assert.match(p.store.sent[0].text, /@owner, напишите/);
+  assert.match(p.store.sent[0].text, /ответом на это сообщение/);
+  assert.deepEqual(p.store.sent[0].replyMarkup, { force_reply: true, selective: true, input_field_placeholder: 'Ваш вопрос по закупке…' });
+  assert.ok(validateTelegramHtml(p.store.sent[0].text).ok);
+  assert.equal(p.bot.status().stats.question, 1);
+  assert.ok(p.alerts.records.some(x => x.kind === 'ask' && x.data.num === 'A3' && x.data.chat === String(ASK_GROUP)));
+});
+
+await test('кнопка вопроса: постороннему в группе приглашение не отправляется', async () => {
+  const p = await readyPoller({ targetId: ASK_GROUP, getOwnerIds: () => [ASK_OWNER] });
+  p.store.pending.push(askCallbackUpdate({ from: 999, data: 'ask:A3', callbackId: 'ask2' }));
+  const r = await p.bot.pollOnce({ timeout: 0 });
+  assert.equal(r.handled, 1);
+  assert.equal(p.store.sent.length, 0);
+  assert.equal(p.store.answers.length, 1);
+  assert.match(p.store.answers[0].text, /владелец/);
+});
+
+await test('старая кнопка: закупки уже нет в снимке — приглашение всё равно с номером', async () => {
+  const p = await readyPoller({ targetId: ASK_GROUP });
+  p.store.pending.push(askCallbackUpdate({ data: 'ask:0171200001926009999', callbackId: 'ask3' }));
+  await p.bot.pollOnce({ timeout: 0 });
+  assert.equal(p.store.sent.length, 1);
+  assert.match(p.store.sent[0].text, /№ закупки: <code>0171200001926009999<\/code>/);
+  assert.doesNotMatch(p.store.sent[0].text, /<b>Объект<\/b>/);
+  assert.match(p.store.sent[0].text, /ответом на это сообщение/);
+  assert.equal(p.bot.status().stats.question, 1);
+});
+
+await test('ответ на приглашение — вопрос, а не команда, даже если начинается со слова «сегодня»', async () => {
+  const p = await readyPoller({ targetId: ASK_GROUP });
+  const prompt = { message_id: 700, date: Math.floor(NOW / 1000), from: { id: 123456789, is_bot: true, first_name: 'Закупки Костромы' }, chat: { id: ASK_GROUP, type: 'group' }, text: '💬 Вопрос по закупке\n№ закупки: A3\n@owner, напишите, что хотите узнать по этой закупке, ответом на это сообщение — я разберу её и отвечу здесь же.' };
+  const question = update(ASK_GROUP, 'Сегодня какие сроки поставки?', 5000, { reply_to_message: prompt, from: { id: ASK_OWNER, is_bot: false, first_name: 'Павел' } });
+  p.store.pending.push(question);
+  const r = await p.bot.pollOnce({ timeout: 0 });
+  assert.equal(r.handled, 0, 'облачный бот не должен выполнять /today вместо ответа на вопрос');
+  assert.equal(p.store.sent.length, 0);
 });
 
 // ── итог ──────────────────────────────────────────────────────────────────────

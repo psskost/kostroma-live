@@ -282,6 +282,47 @@ try {
     assert.deepEqual(got.map(u => u.message.text), ['обычный вопрос помощнику', '/new']);
     await getUpdates({ offset: got[got.length - 1].update_id + 1, timeout: 0 });
   });
+
+  await test('кнопка «Задать вопрос по закупке» — облачному боту, а ответ на приглашение — DSH', async () => {
+    await drain();
+    // Нажатие ask:<номер> обрабатывает облачный бот: он пришлёт приглашение.
+    const ask = callback('ask:0171200001926006195');
+    assert.equal(relay.shouldBotCommandsHandle(ask), true);
+    assert.equal(relay.publish([ask]), 0);
+    // Нажатие постороннего в группе в очередь DSH не попадает.
+    const foreignAsk = callback('ask:0171200001926006195', { from: OTHER });
+    assert.equal(relay.shouldBotCommandsHandle(foreignAsk), true);
+    assert.equal(relay.publish([foreignAsk]), 0);
+
+    // Команды питания в группе уведомлений — облачные: их выполняет бот закупок
+    // (и только от владельца), DSH их не получает.
+    for (const u of [message('/wake'), message('/shutdown')]) {
+      assert.equal(relay.shouldBotCommandsHandle(u), true);
+      assert.equal(relay.publish([u]), 0, 'команда питания не должна уходить в DSH');
+    }
+    // Ответ на приглашение — сообщение для DSH, даже если начинается со
+    // слова-команды: «Сегодня…» не должно превращаться в /today от закупок.
+    const prompt = {
+      message_id: 700, date: 1797660000,
+      from: { id: 555000111, is_bot: true, first_name: 'Закупки Костромы' },
+      chat: { id: GROUP, type: 'supergroup' },
+      text: '💬 Вопрос по закупке\n№ закупки: 0171200001926006195\n@owner, напишите, что хотите узнать по этой закупке, ответом на это сообщение — я разберу её и отвечу здесь же.',
+    };
+    const question = message('Сегодня какие сроки поставки?');
+    question.message.reply_to_message = prompt;
+    assert.equal(relay.shouldBotCommandsHandle(question), true, 'облако пропустит событие в DSH и промолчит');
+    assert.equal(relay.publish([question]), 1, 'вопрос должен уйти в DSH');
+    const got = await getUpdates({ offset: 0, timeout: 0 });
+    assert.equal(got.length, 1);
+    assert.equal(got[0].message.text, question.message.text);
+    assert.equal(got[0].message.reply_to_message.message_id, 700, 'приглашение едет вместе с вопросом — контекст закупки сохранён');
+    await getUpdates({ offset: got[0].update_id + 1, timeout: 0 });
+
+    // Реплай на обычное сообщение бота без маркера вопроса — не вопрос по закупке.
+    const normalReply = message('/list');
+    normalReply.message.reply_to_message = { ...prompt, text: 'Новая закупка · Кострома' };
+    assert.equal(relay.publish([normalReply]), 0, 'команда в ответ на уведомление остаётся командой');
+  });
 } finally {
   await new Promise(resolve => server.close(resolve));
 }

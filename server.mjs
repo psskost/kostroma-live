@@ -224,6 +224,9 @@ const commands = new BotCommands({
   },
   // /shutdown: одноразовая команда локальному агенту на ПК.
   shutdown: () => presence.requestShutdown(),
+  // Кнопка «Задать вопрос по закупке» под уведомлением: приглашение пишем
+  // только владельцу — вопрос обрабатывает DSH, который слушает своих.
+  getOwnerIds: relayOwnerIds,
   // /wake из личного чата владельца обрабатывает облако, даже когда DSH
   // на домашнем ПК спит. Список владельцев и проверку даёт тот же релей.
   isPrivateWakeOwner: msg => tgRelay.isOwnerPrivateWake(msg),

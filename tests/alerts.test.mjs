@@ -12,6 +12,8 @@ import {
 } from '../lib/telegram.mjs';
 import { parseProxy, describeProxy, ProxyError } from '../lib/proxy.mjs';
 import {
+  askCallbackData,
+  buildAskPrompt,
   buildDeadlineMessages,
   buildHelloMessage,
   buildListMessages,
@@ -21,8 +23,10 @@ import {
   daysLeft,
   escapeHtml,
   formatPrice,
+  isAskPromptMessage,
   isNotifiable,
   markSent,
+  parseAskCallbackData,
   pickNew,
   pruneSent,
   validateTelegramHtml,
@@ -123,14 +127,17 @@ await test('сообщение о закупке содержит деньги, 
   assert.match(msg.text, /\n№ закупки: <code>0123456789<\/code>\n/, 'номер закупки — отдельной строкой');
   assert.equal(msg.replyMarkup.inline_keyboard[0][0].url, item.link);
   assert.deepEqual(msg.replyMarkup.inline_keyboard[1][0].copy_text, { text: '0123456789' }, 'кнопка копирования номера');
+  assert.deepEqual(msg.replyMarkup.inline_keyboard[2][0], { text: '💬 Задать вопрос по закупке', callback_data: 'ask:0123456789' }, 'кнопка вопроса по закупке');
+  assert.equal(msg.replyMarkup.inline_keyboard.length, 3);
   assert.ok(msg.text.length <= 4096);
 });
 
-await test('без ссылки остаётся кнопка копирования номера', () => {
+await test('без ссылки остаются кнопки копирования номера и вопроса', () => {
   const msg = buildPurchaseMessage({ num: '1', object: 'дорога', deadline: '01.01.2027' });
-  assert.equal(msg.replyMarkup.inline_keyboard.length, 1);
+  assert.equal(msg.replyMarkup.inline_keyboard.length, 2);
   assert.equal(msg.replyMarkup.inline_keyboard[0][0].url, undefined);
   assert.deepEqual(msg.replyMarkup.inline_keyboard[0][0].copy_text, { text: '1' });
+  assert.deepEqual(msg.replyMarkup.inline_keyboard[1][0], { text: '💬 Задать вопрос по закупке', callback_data: 'ask:1' });
 });
 
 await test('без ссылки и без номера клавиатуры нет', () => {
@@ -1201,6 +1208,48 @@ await test('ответ на команду уходит туда, откуда �
   assert.equal(h.alerts.status().sentTotal, before, 'ответ на команду не помечает закупки отправленными');
 
   await assert.rejects(() => h.alerts.sendTo(0, { text: 'некуда' }), /чат/i);
+});
+
+// ── вопрос по закупке: кнопка, приглашение, распознавание ответа ───────────────
+await test('кнопка вопроса несёт номер закупки в callback_data и разбирается обратно', () => {
+  assert.equal(askCallbackData('0171200001926006195'), 'ask:0171200001926006195');
+  assert.deepEqual(parseAskCallbackData('ask:0171200001926006195'), { num: '0171200001926006195' });
+  assert.equal(parseAskCallbackData('reg:list:all'), null);
+  assert.equal(parseAskCallbackData('ask:'), null);
+  assert.equal(parseAskCallbackData('ask:../../etc'), null);
+  assert.equal(askCallbackData(''), '');
+  assert.ok(Buffer.byteLength(askCallbackData('0'.repeat(60))) <= 64, 'callback_data влезает в лимит Telegram 64 байта');
+});
+
+await test('приглашение написать вопрос: номер, объект, заказчик и force_reply с упоминанием', () => {
+  const item = { num: '0171200001926006195', object: 'Ремонт <дороги>', customer: 'ОГКУ «Костромаавтодор»' };
+  const msg = buildAskPrompt({ item, user: { id: 5777205844, username: 'owner' } });
+  assert.match(msg.text, /💬 Вопрос по закупке/);
+  assert.match(msg.text, /№ закупки: <code>0171200001926006195<\/code>/);
+  assert.match(msg.text, /Ремонт &lt;дороги&gt;/);
+  assert.match(msg.text, /ОГКУ «Костромаавтодор»/);
+  assert.match(msg.text, /@owner, напишите/);
+  assert.match(msg.text, /ответом на это сообщение/);
+  assert.deepEqual(msg.replyMarkup, { force_reply: true, selective: true, input_field_placeholder: 'Ваш вопрос по закупке…' });
+  assert.ok(validateTelegramHtml(msg.text).ok, validateTelegramHtml(msg.text).errors.join('; '));
+  // без username упоминаем ссылкой tg://user — selective тоже сработает
+  const noUser = buildAskPrompt({ num: '1', user: { id: 5777205844, first_name: 'Павел' } });
+  assert.match(noUser.text, /<a href="tg:\/\/user\?id=5777205844">Павел<\/a>, напишите/);
+  assert.ok(validateTelegramHtml(noUser.text).ok);
+  // без снимка приглашение всё равно содержит номер
+  const onlyNum = buildAskPrompt({ num: '0171200001926006195' });
+  assert.match(onlyNum.text, /№ закупки: <code>0171200001926006195<\/code>/);
+  assert.match(onlyNum.text, /\nНапишите, что хотите узнать по этой закупке/);
+  assert.doesNotMatch(onlyNum.text, /<b>Объект<\/b>/, 'без снимка нет выдуманных полей');
+});
+
+await test('ответом на приглашение считается только сообщение бота с маркером вопроса', () => {
+  const prompt = { from: { id: 555, is_bot: true }, text: '💬 Вопрос по закупке\n№ закупки: 0171200001926006195\n@owner, напишите, что хотите узнать по этой закупке, ответом на это сообщение — я разберу её и отвечу здесь же.' };
+  assert.equal(isAskPromptMessage(prompt), true);
+  assert.equal(isAskPromptMessage({ ...prompt, from: { id: 5777205844, is_bot: false } }), false, 'сообщение человека не приглашение');
+  assert.equal(isAskPromptMessage({ from: { id: 555, is_bot: true }, text: 'Новая закупка' }), false);
+  assert.equal(isAskPromptMessage(undefined), false);
+  assert.equal(isAskPromptMessage(null), false);
 });
 
 // ── итог ──────────────────────────────────────────────────────────────────────
