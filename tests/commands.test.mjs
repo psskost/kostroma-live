@@ -99,6 +99,7 @@ function makePoller({
   setTopics = null,
   setEnabled = null,
   wake = null,
+  isPrivateWakeOwner = null,
 } = {}) {
   const files = {};
   const store = { pending, sent: [], getUpdates: [], menus: [], answers: [] };
@@ -181,6 +182,7 @@ function makePoller({
     },
     setEnabled: async enabled => { calls.enabled.push(enabled); return setEnabled ? setEnabled(enabled) : { ok: true }; },
     wake: wake ? async () => { calls.wake += 1; return wake(); } : null,
+    isPrivateWakeOwner,
     load: name => (name in files ? JSON.parse(JSON.stringify(files[name])) : null),
     save: (name, value) => { files[name] = JSON.parse(JSON.stringify(value)); },
     log: () => {},
@@ -1211,6 +1213,40 @@ await test('/wake из чужого чата не запускает пробу�
   assert.equal(p.calls.wake, 0);
   assert.equal(p.store.sent.length, 0);
   assert.equal(p.bot.status().stats.wake, 0);
+  assert.equal(p.bot.status().stats.foreign, 1);
+});
+
+await test('/wake в личке владельца срабатывает, когда бот привязан к группе; остальные личные команды — нет', async () => {
+  const OWNER = 5777205844;
+  const GROUP = -5516571693;
+  let allow = msg => msg.from && msg.from.id === OWNER && msg.chat && msg.chat.id === OWNER && msg.chat.type === 'private';
+  const p = await readyPoller({ targetId: GROUP, wake: async () => ({ ok: true, detail: 'WoL sent' }), isPrivateWakeOwner: allow });
+  p.store.pending.push(update(OWNER, '/wake', 3004, { from: { id: OWNER, is_bot: false, first_name: 'Павел' } }));
+  await p.bot.pollOnce({ timeout: 0 });
+  assert.equal(p.calls.wake, 1);
+  assert.equal(p.store.sent.length, 1);
+  assert.equal(p.store.sent[0].chatId, OWNER, 'ответ должен прийти в личку владельца');
+  assert.match(p.store.sent[0].text, /Бужу компьютер/);
+  assert.equal(p.bot.status().stats.wake, 1);
+
+  p.store.pending.push(update(OWNER, 'Разбуди компьютер.', 3005, { from: { id: OWNER, is_bot: false, first_name: 'Павел' } }));
+  p.store.pending.push(update(OWNER, '/list', 3006, { from: { id: OWNER, is_bot: false, first_name: 'Павел' } }));
+  await p.bot.pollOnce({ timeout: 0 });
+  assert.equal(p.calls.wake, 2, 'русская фраза в личке тоже будит');
+  assert.equal(p.store.sent.length, 2, '/list в личке облако не обслуживает');
+  assert.match(p.store.sent[1].text, /Бужу компьютер/);
+  assert.equal(p.bot.status().stats.wake, 2);
+  assert.equal(p.bot.status().stats.foreign, 1);
+});
+
+await test('/wake в личке постороннего не запускает роутер', async () => {
+  const OWNER = 5777205844;
+  const GROUP = -5516571693;
+  const p = await readyPoller({ targetId: GROUP, wake: async () => ({ ok: true }), isPrivateWakeOwner: msg => msg.from && msg.from.id === OWNER && msg.chat && msg.chat.id === OWNER && msg.chat.type === 'private' });
+  p.store.pending.push(update(999, '/wake', 3007, { from: { id: 999, is_bot: false, first_name: 'Чужой' } }));
+  await p.bot.pollOnce({ timeout: 0 });
+  assert.equal(p.calls.wake, 0);
+  assert.equal(p.store.sent.length, 0);
   assert.equal(p.bot.status().stats.foreign, 1);
 });
 

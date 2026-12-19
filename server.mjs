@@ -194,6 +194,9 @@ const commands = new BotCommands({
   setTopics: () => applyTopics(),
   setEnabled: enabled => alerts.setEnabled(enabled),
   wake: () => wakeService.wake(),
+  // /wake из личного чата владельца обрабатывает облако, даже когда DSH
+  // на домашнем ПК спит. Список владельцев и проверку даёт тот же релей.
+  isPrivateWakeOwner: msg => tgRelay.isOwnerPrivateWake(msg),
   load: name => loadJson(name, null),
   save: (name, value) => saveJson(name, value),
   log,

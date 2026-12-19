@@ -124,7 +124,7 @@ try {
     assert.deepEqual(await getUpdates({ offset: got[0].update_id + 1, timeout: 0 }), []);
   });
 
-  await test('личка владельца с ботом целиком уходит DSH, даже команды /list, /help и кнопки областей', async () => {
+  await test('обычная личка владельца уходит DSH, даже команды /list, /help и кнопки областей', async () => {
     await drain();
     const personal = [
       message('/list', { chatId: ALLOWED }),
@@ -141,6 +141,41 @@ try {
     assert.equal(got[3].message.text, 'просто вопрос');
     assert.equal(got[4].callback_query.data, 'reg:list:all');
     await getUpdates({ offset: got[got.length - 1].update_id + 1, timeout: 0 });
+  });
+
+  await test('личный /wake владельца уходит облачному боту, а не спящему DSH', async () => {
+    await drain();
+    const wakes = [
+      message('/wake', { chatId: ALLOWED }),
+      message('/wake@kostroma_zakupki_bot', { chatId: ALLOWED }),
+      message('Разбуди компьютер.', { chatId: ALLOWED }),
+      message('подними комп', { chatId: ALLOWED }),
+      message('/wake', { chatId: ALLOWED, caption: true }),
+    ];
+    for (const u of wakes) {
+      assert.equal(relay.shouldBotCommandsHandle(u), true, 'облако должно разбудить ПК по ' + JSON.stringify(u.message.text || u.message.caption));
+      assert.equal(relay.publish([u]), 0, 'спящему DSH нельзя отдавать ' + JSON.stringify(u.message.text || u.message.caption));
+      assert.equal(relay.isOwnerPrivateWake(u.message), true);
+    }
+    assert.deepEqual(await getUpdates({ timeout: 0 }), []);
+
+    // Чужой человек не может разбудить ПК через личку бота: его событие
+    // облачный BotCommands отбросит как foreign, а DSH его тоже не получит.
+    const foreign = message('/wake', { from: OTHER, chatId: OTHER });
+    assert.equal(relay.shouldBotCommandsHandle(foreign), true);
+    assert.equal(relay.publish([foreign]), 0);
+    assert.equal(relay.isOwnerPrivateWake(foreign.message), false);
+    assert.deepEqual(await getUpdates({ timeout: 0 }), []);
+
+    // Без явного списка владельцев облако личный /wake не берёт.
+    const closed = createTelegramRelay({
+      env: { DSH_TG_RELAY_SECRET: SECRET }, apiOrigin: 'http://127.0.0.1:1', getBotToken: () => CLOUD_TOKEN,
+      getAllowedUserIds: () => [], getBotChatId: () => GROUP, getBotUsername: () => 'kostroma_zakupki_bot',
+    });
+    const unlisted = message('/wake', { chatId: ALLOWED });
+    assert.equal(closed.isOwnerPrivateWake(unlisted.message), false);
+    assert.equal(closed.shouldBotCommandsHandle(unlisted), false);
+    assert.equal(closed.publish([unlisted]), 1);
   });
 
   await test('незнакомые /команды уходят только DSH, без ответа «неизвестная команда» от закупок', async () => {
