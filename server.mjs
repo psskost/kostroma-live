@@ -15,6 +15,7 @@ import { applyEnvToken, applyBindingSeed, bindHost } from './lib/bootstrap.mjs';
 import { samePageRequest } from './lib/access.mjs';
 import { aiConfig } from './lib/ai.mjs';
 import { createWakeService } from './lib/wake.mjs';
+import { createTelegramRelay } from './lib/tg-relay.mjs';
 import {
   SCHEDULE_STATE_FILE, SCHEDULE_SUMMARY, WINDOW_START, WINDOW_END,
   loadScheduleState, planNextRun, applyScheduleSuccess, applyScheduleFailure,
@@ -145,6 +146,11 @@ const alerts = new Alerts({
 // Пробуждение ПК из Telegram: /wake просит роутер отправить Wake-on-LAN.
 // Адрес, логин, пароль и MAC берутся из переменных окружения Bothost.
 const wakeService = createWakeService({ log });
+
+// Узкий релей Telegram Bot API для локального DSH: даёт шлюзу доступ к
+// api.telegram.org через этот уже работающий на Bothost процесс, не включая
+// Happ и не меняя маршрут DeepSeek. Секреты — только в окружении Bothost.
+const tgRelay = createTelegramRelay({ env: process.env });
 
 // Команды бота (/list, /today, /week, /help): сервер сам спрашивает Telegram,
 // что ему написали, и отвечает. Работает, пока запущен сервер.
@@ -431,6 +437,11 @@ async function handler(req, res) {
   const url = new URL(req.url, 'http://127.0.0.1');
   const pathname = url.pathname;
 
+  if (pathname === '/dsh-tg-relay' || pathname.startsWith('/dsh-tg-relay/')) {
+    await tgRelay.handle(req, res, url);
+    return;
+  }
+
   if (req.method === 'GET' && (pathname === '/' || pathname === '/index.html')) {
     try {
       const html = readFileSync(path.join(ROOT, 'index.html'), 'utf8');
@@ -462,6 +473,7 @@ async function handler(req, res) {
       schedule: currentScheduleView(),
       // Только «настроено/не настроено»: URL, логин, пароль и MAC в /health не отдаём.
       wake: wakeService.status(),
+      tgRelay: tgRelay.status(),
     });
   }
 
@@ -671,6 +683,7 @@ function start(port, attempt = 0) {
     if (ast.configured && ast.target) console.log('  команды бота: /list, /today, /week, /status, /refresh, /key, /topics, /on, /off, /wake, /help');
     const wake = wakeService.status();
     console.log(wake.configured ? '  пробуждение ПК (/wake): настроено, роутер Keenetic' : '  пробуждение ПК (/wake): выключено — ' + wake.reason);
+    console.log(tgRelay.status().configured ? '  Telegram-релей для DSH: включён' : '  Telegram-релей для DSH: выключен');
     if (PROXY) console.log(`  запросы к ЕИС идут через прокси: ${PROXY}`);
     console.log(`  node ${process.version} · ${process.platform}/${process.arch} · часовой пояс ${TZ_NAME}`);
     const aiCfg = aiConfig();
