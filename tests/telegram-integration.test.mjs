@@ -450,11 +450,24 @@ await test('команда из Telegram: getUpdates с offset, ответ в т
   const poll = calls.slice(before).find(c => c.api === 'getUpdates');
   assert.equal(poll.params.offset, 2, 'getUpdates должен подтверждать прочитанное');
   assert.deepEqual(poll.params.allowed_updates, ['message', 'callback_query', 'my_chat_member', 'channel_post']);
-  const answer = calls[calls.length - 1];
+  // /list: шапка и по отдельной карточке на каждую из двух закупок.
+  const listSends = calls.slice(before).filter(c => c.api === 'sendMessage');
+  assert.equal(listSends.length, 3, 'шапка + две карточки');
+  assert.ok(listSends.every(c => c.params.chat_id === 555), 'всё в тот же чат');
+  const [answer, cardK1, cardK2] = listSends;
   assert.equal(answer.api, 'sendMessage');
   assert.equal(answer.params.chat_id, 555);
   assert.match(answer.params.text, /Закупки сейчас/);
-  assert.match(answer.params.text, /Ремонт дороги/);
+  assert.match(answer.params.text, /В списке 2 закупки/);
+  assert.match(answer.params.text, /Каждая закупка — отдельным сообщением/);
+  assert.ok(!answer.params.reply_markup, 'в шапке нет клавиатуры');
+  assert.match(cardK1.params.text, /^1\. <b>Ремонт дороги<\/b>/);
+  assert.match(cardK2.params.text, /^2\. <b>Ремонт моста<\/b>/);
+  assert.deepEqual(cardK1.params.reply_markup.inline_keyboard[0], [{ text: '💬 Задать вопрос', callback_data: 'ask:K1' }]);
+  assert.deepEqual(cardK2.params.reply_markup.inline_keyboard[0], [{ text: '💬 Задать вопрос', callback_data: 'ask:K2' }]);
+  assert.equal(cardK1.params.reply_markup.inline_keyboard[1][0].url, 'https://x/1');
+  assert.equal(cardK2.params.reply_markup.inline_keyboard[1][0].url, 'https://x/2');
+  assert.ok(cardK2.params.reply_markup.inline_keyboard[2].some(b => b.callback_data === 'nav:list:all'), 'переключатели — под последней карточкой');
   assert.equal(files['commands-state.json'].offset, 3);
 
   // Нажатие кнопки области: обычный callback_query, ответ на него и список
@@ -481,21 +494,31 @@ await test('команда из Telegram: getUpdates с offset, ответ в т
   assert.ok(answerCb, 'Telegram должен получить ответ на нажатие кнопки');
   assert.equal(answerCb.params.callback_query_id, 'cb-live-1');
   assert.match(answerCb.params.text, /Костромская область/);
-  const filtered = cbCalls.find(c => c.api === 'sendMessage');
-  assert.ok(filtered, 'должен прийти список только выбранной области');
+  // Должны прийти шапка отфильтрованного списка и одна карточка Костромской области.
+  const filteredSends = cbCalls.filter(c => c.api === 'sendMessage');
+  assert.equal(filteredSends.length, 2, 'шапка + одна карточка');
+  assert.ok(filteredSends.every(c => c.params.chat_id === 555));
+  const [filtered, card] = filteredSends;
   assert.match(filtered.params.text, /Закупки · Костромская область/);
-  assert.match(filtered.params.text, /Ремонт дороги/);
-  assert.doesNotMatch(filtered.params.text, /Ремонт моста/);
-  const kb = filtered.params.reply_markup.inline_keyboard.flat();
+  assert.match(filtered.params.text, /В Костромской области: 1 закупка/);
+  assert.equal(filtered.params.reply_markup, undefined, 'в шапке только текст');
+  assert.match(card.params.text, /^1\. <b>Ремонт дороги<\/b>/);
+  assert.match(card.params.text, /Регион: Костромская область/);
+  assert.doesNotMatch(card.params.text, /Ремонт моста/);
+  const kb = card.params.reply_markup.inline_keyboard.flat();
+  assert.deepEqual(card.params.reply_markup.inline_keyboard[0], [{ text: '💬 Задать вопрос', callback_data: 'ask:K1' }]);
+  assert.deepEqual(card.params.reply_markup.inline_keyboard[1], [{ text: '🔗 Открыть в ЕИС', url: 'https://x/1' }]);
   assert.equal(kb.find(b => b.callback_data === 'reg:list:kostroma').text, '✓ Кострома (1)');
-  // Рядом с областями — кнопки режима; выбранная область в них сохраняется.
+  // Ниже кнопки вопроса и ссылки — кнопки режима; выбранная область в них сохраняется.
   assert.equal(kb.find(b => b.callback_data === 'nav:list:kostroma').text, '✓ 📋 Сейчас');
   assert.equal(kb.find(b => b.callback_data === 'nav:today:kostroma').text, '⏳ Сегодня');
   assert.equal(kb.find(b => b.callback_data === 'nav:week:kostroma').text, '📅 7 дней');
-  // Разметка списка и ответа на нажатие — валидный Telegram HTML.
+  // Разметка шапок, карточек и ответа на нажатие — валидный Telegram HTML.
   assert.equal(validateTelegramHtml(filtered.params.text).ok, true);
-  assert.match(filtered.params.text, /\n━━━━━━━━━━━━━━━\n\nВ Костромской области: 1 закупка[^\n]*\n\n1\. <b>Ремонт дороги<\/b>\n/);
+  assert.equal(validateTelegramHtml(card.params.text).ok, true);
   assert.equal(validateTelegramHtml(answer.params.text).ok, true);
+  assert.equal(validateTelegramHtml(cardK1.params.text).ok, true);
+  assert.equal(validateTelegramHtml(cardK2.params.text).ok, true);
   assert.equal(files['commands-state.json'].offset, 4);
   updatesPayload = [];
 });

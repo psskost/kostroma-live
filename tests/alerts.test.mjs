@@ -168,11 +168,12 @@ await test('список и сроки показывают область и т
   };
   const search = { mode: 'topics', topics: ['roads', 'improvement', 'winter'] };
   const now = new Date(2026, 11, 13, 10, 0, 0).getTime();
-  const list = buildListMessages([item], { search, now })[0].text;
-  assert.match(list, /Темы: Дороги, Благоустройство, Зимнее содержание/);
-  assert.match(list, /Тема: Зимнее содержание · Регион: Ивановская область/);
-  const deadlines = buildDeadlineMessages([item], { search, now, days: 6, kind: 'week' })[0].text;
-  assert.match(deadlines, /Тема: Зимнее содержание · Регион: Ивановская область/);
+  const listMsgs = buildListMessages([item], { search, now });
+  assert.match(listMsgs[0].text, /Темы: Дороги, Благоустройство, Зимнее содержание/);
+  assert.match(listMsgs[1].text, /Тема: Зимнее содержание · Регион: Ивановская область/);
+  const deadlineMsgs = buildDeadlineMessages([item], { search, now, days: 6, kind: 'week' });
+  assert.match(deadlineMsgs[0].text, /Темы: Дороги, Благоустройство, Зимнее содержание/);
+  assert.match(deadlineMsgs[1].text, /Тема: Зимнее содержание · Регион: Ивановская область/);
 });
 
 await test('зимняя закупка города Костромы показывает город и пояснение', () => {
@@ -185,9 +186,9 @@ await test('зимняя закупка города Костромы показ
   const now = new Date(2026, 11, 13, 10, 0, 0).getTime();
   const msg = buildPurchaseMessage(item, { search, now });
   assert.match(msg.text, /Новая закупка · г\. Кострома/);
-  const list = buildListMessages([item], { search, now })[0].text;
-  assert.match(list, /Зимнее содержание — только г\. Кострома/);
-  assert.match(list, /Тема: Зимнее содержание · Регион: г\. Кострома/);
+  const listMsgs = buildListMessages([item], { search, now });
+  assert.match(listMsgs[0].text, /Зимнее содержание — только г\. Кострома/);
+  assert.match(listMsgs[1].text, /Тема: Зимнее содержание · Регион: г\. Кострома/);
 });
 
 await test('в списке номер закупки — отдельной строкой, а не в подписи', () => {
@@ -195,7 +196,8 @@ await test('в списке номер закупки — отдельной с�
     num: 'D1', law: '44-ФЗ', object: 'Ремонт дороги', regionTitle: 'Костромская область',
     topicTitles: ['Дороги'], price: 1000, deadline: '20.12.2026', link: 'https://x/d1',
   };
-  const text = buildListMessages([item], { now: new Date(2026, 11, 13, 10, 0, 0).getTime() })[0].text;
+  const msgs = buildListMessages([item], { now: new Date(2026, 11, 13, 10, 0, 0).getTime() });
+  const text = msgs[1].text; // [0] — шапка списка, [1] — карточка закупки
   assert.match(text, /\n№ закупки: <code>D1<\/code>\n/);
   assert.ok(!text.includes('· № D1'), 'номер не в строке темы/закона');
 });
@@ -247,12 +249,14 @@ await test('все основные сообщения — валидный Tele
     price: 1_500_000, deadline: '20.12.2026', link: 'https://x/d1?a=1&b="2"',
     region: 'kostroma', regionTitle: 'Костромская область', topics: ['roads'], topicTitles: ['Дороги'],
   };
+  const listMsgs = buildListMessages([item], { search, now });
+  const deadlineMsgs = buildDeadlineMessages([item], { search, now, days: 6, kind: 'week' });
   const messages = [
     ['закупка', buildPurchaseMessage(item, { now, search })],
     ['приветствие', buildHelloMessage({ botName: '@bot', keyword: 'ремонт дорог', count: 4 })],
     ['тест', buildTestMessage({ count: 4, keyword: 'ремонт дорог' })],
-    ['список', buildListMessages([item], { search, now })[0]],
-    ['сроки', buildDeadlineMessages([item], { search, now, days: 6, kind: 'week' })[0]],
+    ...listMsgs.map((m, i) => ['список ' + i, m]),
+    ...deadlineMsgs.map((m, i) => ['сроки ' + i, m]),
   ];
   for (const [name, msg] of messages) {
     const v = validateTelegramHtml(msg.text);
@@ -266,10 +270,12 @@ await test('все основные сообщения — валидный Tele
   const purchase = messages[0][1].text;
   assert.match(purchase, /&lt;script&gt;/);
   assert.match(purchase, /&lt;Ромашка&gt; &amp; Ко/);
-  // В кнопке ссылка передаётся как URL (без HTML-экранирования), а в тексте списка — в href.
+  // В кнопке ссылка передаётся как URL (без HTML-экранирования); в тексте
+  // карточек ссылки нет — она вынесена в кнопку «Открыть в ЕИС».
   assert.equal(messages[0][1].replyMarkup.inline_keyboard[0][0].url, item.link);
-  const list = messages[3][1].text;
-  assert.match(list, /href="https:\/\/x\/d1\?a=1&amp;b=&quot;2&quot;"/);
+  const list = listMsgs[1].text;
+  assert.ok(!list.includes('href='), 'ссылка на ЕИС — кнопкой, а не текстом');
+  assert.deepEqual(listMsgs[1].replyMarkup.inline_keyboard[1], [{ text: '🔗 Открыть в ЕИС', url: item.link }]);
   // Проверка валидатора: висячий тег и неподдерживаемый тег ловятся.
   assert.equal(validateTelegramHtml('<b>без закрытия').ok, false);
   assert.equal(validateTelegramHtml('<b>ok</b> <script>x</script>').ok, false);
@@ -338,33 +344,48 @@ await test('приветствие в режиме тем напоминает �
 });
 
 // ── список текущих закупок («Прислать список») ────────────────────────────────
-await test('список закупок: заголовок, деньги, срок и ссылка', () => {
+await test('список закупок: шапка, затем отдельная карточка на закупку с кнопкой вопроса под сроком', () => {
   const now = new Date(2026, 11, 13, 10, 0, 0).getTime();
   const msgs = buildListMessages([
     { num: 'A1', object: 'Ремонт дороги', deadline: '20.12.2026', link: 'https://x/1', price: 1_234_567, region: 'kostroma', regionTitle: 'Костромская область' },
     { num: 'A2', object: 'Ремонт моста', deadline: '21.12.2026', link: 'https://x/2', price: 2000, region: 'yaroslavl', regionTitle: 'Ярославская область' },
   ], { keyword: 'ремонт автомобильных дорог', now });
-  assert.equal(msgs.length, 1);
-  const text = msgs[0].text;
-  assert.match(text, /Закупки сейчас · 3 области/);
-  assert.match(text, /ремонт автомобильных дорог/);
-  assert.match(text, /В списке 2 закупки/);
-  assert.match(text, /1\. <b>Ремонт дороги<\/b>/);
-  assert.match(text, /1,2 млн ₽/);
-  assert.match(text, /подача до 20\.12\.2026 \(осталось 7 дн\.\)/);
-  assert.match(text, /href="https:\/\/x\/1"/);
-  assert.ok(text.length <= 4096);
-  const kb = msgs[0].replyMarkup && msgs[0].replyMarkup.inline_keyboard;
-  assert.ok(kb, 'под списком должны быть кнопки вопросов и выбора области');
-  // Сверху — по кнопке вопроса на каждую закупку этого сообщения, ниже — режим и области.
-  assert.deepEqual(kb.flat().map(b => b.callback_data), [
-    'ask:A1', 'ask:A2',
+  // Одна шапка с фильтром и счётчиком + по одному сообщению на закупку.
+  assert.equal(msgs.length, 3);
+  const [head, first, second] = msgs;
+  assert.match(head.text, /Закупки сейчас · 3 области/);
+  assert.match(head.text, /ремонт автомобильных дорог/);
+  assert.match(head.text, /В списке 2 закупки/);
+  assert.match(head.text, /Каждая закупка — отдельным сообщением/);
+  assert.equal(head.replyMarkup, undefined, 'в шапке нет кнопок закупок и переключателей');
+  assert.ok(head.text.length <= 4096);
+
+  // Каждая карточка содержит только свою закупку; строка со сроком — последняя.
+  for (const [card, n, num, object, price, end] of [
+    [first, 1, 'A1', 'Ремонт дороги', /1,2 млн ₽/, /подача до 20\.12\.2026 \(осталось 7 дн\.\)$/],
+    [second, 2, 'A2', 'Ремонт моста', /2 тыс\. ₽/, /подача до 21\.12\.2026 \(осталось 8 дн\.\)$/],
+  ]) {
+    assert.match(card.text, new RegExp('^' + n + '\\. <b>' + object + '<\\/b>'));
+    assert.match(card.text, price);
+    assert.match(card.text, end, 'срок подачи — последняя строка перед кнопками');
+    assert.match(card.text, new RegExp('№ закупки: <code>' + num + '<\\/code>'));
+    assert.ok(card.text.length <= 4096);
+    assert.equal(validateTelegramHtml(card.text).ok, true);
+  }
+  // Под первой закупкой — своя кнопка вопроса и своя ссылка, без чужих кнопок.
+  assert.deepEqual(first.replyMarkup.inline_keyboard, [
+    [{ text: '💬 Задать вопрос', callback_data: 'ask:A1' }],
+    [{ text: '🔗 Открыть в ЕИС', url: 'https://x/1' }],
+  ]);
+  // У последней карточки первая строка — тоже вопрос, ниже ссылка, затем режим и области.
+  const kb = second.replyMarkup.inline_keyboard;
+  assert.deepEqual(kb.slice(0, 2), [
+    [{ text: '💬 Задать вопрос', callback_data: 'ask:A2' }],
+    [{ text: '🔗 Открыть в ЕИС', url: 'https://x/2' }],
+  ]);
+  assert.deepEqual(kb.slice(2).flat().map(b => b.callback_data), [
     'nav:list:all', 'nav:today:all', 'nav:week:all',
     'reg:list:all', 'reg:list:kostroma', 'reg:list:yaroslavl', 'reg:list:ivanovo',
-  ]);
-  assert.deepEqual(kb.slice(0, 2), [
-    [{ text: '💬 Задать вопрос по закупке № 1', callback_data: 'ask:A1' }],
-    [{ text: '💬 Задать вопрос по закупке № 2', callback_data: 'ask:A2' }],
   ]);
   assert.equal(kb[2][0].text, '✓ 📋 Сейчас');
   assert.equal(kb[2][1].text, '⏳ Сегодня');
@@ -382,7 +403,8 @@ await test('пустой список — одно сообщение с объ�
   assert.match(msgs[0].text, /о каждой новой пришлю отдельное сообщение/i);
 });
 
-await test('длинный список режется по лимиту Telegram и не теряет закупки', () => {
+await test('длинный список: шапка и по карточке на каждую из 50 закупок, ничего не теряется', () => {
+  const now = new Date(2026, 11, 13, 10, 0, 0).getTime();
   const items = Array.from({ length: 50 }, (_, i) => ({
     num: 'N' + i,
     object: 'Ремонт автомобильной дороги общего пользования местного значения в Костромской области, участок ' + i,
@@ -390,48 +412,47 @@ await test('длинный список режется по лимиту Telegra
     link: 'https://zakupki.gov.ru/epz/order/notice/ok20/view/common-info.html?regNumber=' + i,
     price: 1_000_000 + i,
   }));
-  const msgs = buildListMessages(items, { keyword: 'ремонт автомобильных дорог' });
-  assert.ok(msgs.length > 1, 'пятьдесят закупок в одно сообщение не влезают');
-  for (const m of msgs) {
-    assert.ok(m.text.length <= 4096, 'сообщение длиннее лимита: ' + m.text.length);
+  const msgs = buildListMessages(items, { keyword: 'ремонт автомобильных дорог', now });
+  assert.equal(msgs.length, 51, 'шапка + 50 отдельных карточек');
+  const [head, ...cards] = msgs;
+  assert.match(head.text, /В списке 50 закупок/);
+  assert.match(head.text, /Каждая закупка — отдельным сообщением/);
+  assert.equal(head.replyMarkup, undefined);
+  assert.ok(head.text.length <= 4096);
+  assert.equal(validateTelegramHtml(head.text).ok, true);
+  const seen = [];
+  cards.forEach((m, i) => {
+    assert.ok(m.text.length <= 4096, 'карточка длиннее лимита: ' + m.text.length);
     const v = validateTelegramHtml(m.text);
-    assert.ok(v.ok, 'обрезка списка сломала HTML: ' + v.errors.join('; '));
-  }
-  // Под каждым сообщением — кнопки вопросов только для тех закупок, которые
-  // попали именно в это сообщение; кнопки областей и режимов — только под последним.
-  const askSeen = [];
-  for (const m of msgs) {
+    assert.ok(v.ok, 'карточка сломана: ' + v.errors.join('; '));
+    // В карточке ровно один пункт — её собственный, с тем же номером.
     const nums = [...m.text.matchAll(/(?:^|\n)(\d+)\. <b>/g)].map(x => Number(x[1]));
-    assert.ok(nums.length > 0, 'в сообщении должна быть хотя бы одна закупка');
+    assert.deepEqual(nums, [i + 1], 'в карточке один пункт со своим номером');
+    assert.match(m.text, new RegExp('№ закупки: <code>N' + i + '<\\/code>'));
+    assert.match(m.text, /\(осталось 7 дн\.\)$/, 'срок — последняя строка карточки');
     const rows = m.replyMarkup && m.replyMarkup.inline_keyboard;
-    assert.ok(Array.isArray(rows) && rows.length > 0, 'под каждым сообщением есть кнопки');
-    const isAsk = row => row.length === 1 && String(row[0].callback_data || '').startsWith('ask:');
-    const askRows = rows.filter(isAsk);
-    assert.deepEqual(askRows.map(row => row[0].callback_data), nums.map(n => 'ask:N' + (n - 1)), 'кнопки вопросов — ровно к закупкам этого сообщения');
-    askRows.forEach((row, k) => {
-      assert.equal(row[0].text, '💬 Задать вопрос по закупке № ' + nums[k]);
-      assert.ok(Buffer.byteLength(row[0].callback_data) <= 64, 'callback_data влезает в лимит Telegram 64 байта');
-    });
-    const other = rows.filter(row => !isAsk(row));
-    if (m === msgs[msgs.length - 1]) {
-      assert.ok(other.length >= 3, 'под последним сообщением остаются кнопки областей и режимов');
-      assert.equal(other[0][0].callback_data, 'nav:list:all');
+    assert.ok(Array.isArray(rows) && rows.length >= 2);
+    assert.deepEqual(rows[0], [{ text: '💬 Задать вопрос', callback_data: 'ask:N' + i }], 'первая кнопка — вопрос по этой закупке');
+    assert.ok(Buffer.byteLength(rows[0][0].callback_data) <= 64, 'callback_data влезает в лимит Telegram 64 байта');
+    assert.deepEqual(rows[1], [{ text: '🔗 Открыть в ЕИС', url: items[i].link }]);
+    assert.deepEqual(rows[1][0].url, items[i].link);
+    const extra = rows.slice(2).flat();
+    if (i === cards.length - 1) {
+      assert.ok(extra.length >= 7, 'под последней карточкой — кнопки областей и режимов');
+      assert.equal(extra[0].callback_data, 'nav:list:all');
     } else {
-      assert.equal(other.length, 0, 'кнопки областей и режимов — только под последним сообщением');
+      assert.equal(extra.length, 0, 'кнопки режимов и областей — только под последней карточкой');
     }
-    askSeen.push(...askRows.map(row => row[0].callback_data));
-  }
-  assert.equal(askSeen.length, 50, 'по одной кнопке вопроса на каждую закупку');
-  assert.equal(new Set(askSeen).size, 50, 'дублей кнопок нет');
-  const joined = msgs.map(m => m.text).join('\n');
-  assert.match(joined, /продолжение/, 'продолжение подписано');
-  assert.match(joined, /50\. <b>/, 'пятьдесятая закупка не потерялась');
-  // Каждая закупка на месте, а между ними — разделитель.
-  for (let i = 1; i <= 50; i++) assert.match(joined, new RegExp('(^|\\n)' + i + '\\. <b>'));
-  assert.match(joined, /\n━━━━━━━━━━━━━━━\n\n2\. <b>/);
+    assert.deepEqual(rows.flat().map(b => b.callback_data).filter(x => x && x.startsWith('ask:')), ['ask:N' + i]);
+    seen.push(rows[0][0].callback_data);
+  });
+  assert.equal(seen.length, 50, 'по кнопке вопроса на каждую закупку');
+  assert.equal(new Set(seen).size, 50, 'дублей кнопок нет');
+  // Все закупки на месте: каждая ровно в своей карточке, порядок сохранён.
+  for (let i = 0; i < 50; i++) assert.match(cards[i].text, new RegExp('участок ' + i + '</b>'));
 });
 
-await test('сроки «сегодня», «7 дней» и фильтр по области: кнопки вопросов — к показанным закупкам', () => {
+await test('сроки «сегодня», «7 дней» и фильтр по области: у каждой закупки своя карточка и своя кнопка вопроса', () => {
   const now = new Date(2026, 11, 13, 10, 0, 0).getTime();
   const items = [
     { num: 'A1', object: 'Ремонт дороги', deadline: '13.12.2026', link: 'https://x/1', price: 1000, region: 'kostroma', regionTitle: 'Костромская область' },
@@ -439,43 +460,75 @@ await test('сроки «сегодня», «7 дней» и фильтр по �
     { num: 'A3', object: 'Ремонт тротуара', deadline: '19.12.2026', link: 'https://x/3', price: 3000, region: 'ivanovo', regionTitle: 'Ивановская область' },
     { num: 'A4', object: 'Ремонт забора', deadline: '20.12.2026', link: 'https://x/4', price: 4000, region: 'kostroma', regionTitle: 'Костромская область' },
   ];
-  // Сегодня и завтра: срок сегодня (0 дней) или завтра (1 день).
+  const askOf = m => m.replyMarkup.inline_keyboard[0];
+  // Сегодня и завтра: срок сегодня (0 дней) или завтра (1 день) — A1 и A2.
   const today = buildDeadlineMessages(items, { now, days: 1, kind: 'today' });
-  assert.equal(today.length, 1);
-  const kbToday = today[0].replyMarkup.inline_keyboard;
-  assert.deepEqual(kbToday.slice(0, 2), [
-    [{ text: '💬 Задать вопрос по закупке № 1', callback_data: 'ask:A1' }],
-    [{ text: '💬 Задать вопрос по закупке № 2', callback_data: 'ask:A2' }],
-  ]);
-  // Следом — кнопки режимов и областей: они не сдвигаются и не теряются.
+  assert.equal(today.length, 3, 'шапка + две карточки');
+  assert.match(today[0].text, /Закрывается сегодня или завтра: 2 закупки/);
+  assert.equal(today[0].replyMarkup, undefined);
+  const todayCards = today.slice(1);
+  assert.deepEqual(todayCards.map(m => m.text.match(/^(\d+)\. <b>([^<]+)<\/b>/).slice(1)), [['1', 'Ремонт дороги'], ['2', 'Ремонт моста']]);
+  assert.deepEqual(todayCards[0].replyMarkup.inline_keyboard[0], [{ text: '💬 Задать вопрос', callback_data: 'ask:A1' }]);
+  assert.deepEqual(todayCards[1].replyMarkup.inline_keyboard[0], [{ text: '💬 Задать вопрос', callback_data: 'ask:A2' }]);
+  assert.deepEqual(todayCards[0].replyMarkup.inline_keyboard[1], [{ text: '🔗 Открыть в ЕИС', url: 'https://x/1' }]);
+  // Следом за кнопкой вопроса и ссылкой последней карточки — кнопки режимов и областей.
+  const kbToday = todayCards[1].replyMarkup.inline_keyboard;
   assert.equal(kbToday[2][1].callback_data, 'nav:today:all');
   assert.equal(kbToday[2][1].text, '✓ ⏳ Сегодня');
+  assert.equal(kbToday[3][1].text, 'Кострома (1)');
+  assert.equal(kbToday[4][0].text, 'Ярославль (1)');
 
   // Ближайшие 7 дней: дни 0–6, то есть A1, A2 и A3, но не A4.
   const week = buildDeadlineMessages(items, { now, days: 6, kind: 'week' });
-  assert.equal(week.length, 1);
-  const kbWeek = week[0].replyMarkup.inline_keyboard;
-  assert.deepEqual(kbWeek.slice(0, 3).map(row => row[0].callback_data), ['ask:A1', 'ask:A2', 'ask:A3']);
-  assert.equal(kbWeek[3][2].callback_data, 'nav:week:all');
-  assert.equal(kbWeek[3][2].text, '✓ 📅 7 дней');
-
-  // Список с фильтром по области: кнопка ведёт на закупку этой области, а
-  // нумерация кнопок совпадает с нумерацией пунктов в отфильтрованном списке.
-  const filtered = buildListMessages(items, { now, region: 'kostroma' });
-  assert.equal(filtered.length, 1);
-  const kbFiltered = filtered[0].replyMarkup.inline_keyboard;
-  assert.deepEqual(kbFiltered.slice(0, 2), [
-    [{ text: '💬 Задать вопрос по закупке № 1', callback_data: 'ask:A1' }],
-    [{ text: '💬 Задать вопрос по закупке № 2', callback_data: 'ask:A4' }],
+  assert.equal(week.length, 4, 'шапка + три карточки');
+  assert.match(week[0].text, /Закрывается в ближайшие 7 дней: 3 закупки/);
+  const weekCards = week.slice(1);
+  assert.deepEqual(weekCards.map(askOf), [
+    [{ text: '💬 Задать вопрос', callback_data: 'ask:A1' }],
+    [{ text: '💬 Задать вопрос', callback_data: 'ask:A2' }],
+    [{ text: '💬 Задать вопрос', callback_data: 'ask:A3' }],
   ]);
-  assert.equal(kbFiltered[2][0].callback_data, 'nav:list:kostroma');
+  assert.doesNotMatch(week.map(m => m.text).join('\n'), /Ремонт забора/, 'A4 не входит в семь дней');
+  const kbWeek = weekCards[2].replyMarkup.inline_keyboard;
+  assert.equal(kbWeek[0][0].callback_data, 'ask:A3');
+  assert.equal(kbWeek[2][2].callback_data, 'nav:week:all');
+  assert.equal(kbWeek[2][2].text, '✓ 📅 7 дней');
+  assert.equal(kbWeek[3][1].text, 'Кострома (1)');
+  assert.equal(kbWeek[4][0].text, 'Ярославль (1)');
+  assert.equal(kbWeek[4][1].text, 'Иваново (1)');
 
-  // /list по области: только одна закупка — одна кнопка вопроса.
+  // Список с фильтром по области: в каждой карточке — только закупка этой
+  // области, её кнопка вопроса и её ссылка; счётчики областей — прежние.
+  const filtered = buildListMessages(items, { now, region: 'kostroma' });
+  assert.equal(filtered.length, 3, 'шапка + две карточки Костромской области');
+  assert.match(filtered[0].text, /Закупки · Костромская область/);
+  assert.match(filtered[0].text, /В Костромской области: 2 закупки/);
+  assert.equal(filtered[0].replyMarkup, undefined);
+  const filteredCards = filtered.slice(1);
+  assert.deepEqual(filteredCards.map(m => m.text.match(/^(\d+)\. <b>([^<]+)<\/b>/).slice(1)), [['1', 'Ремонт дороги'], ['2', 'Ремонт забора']]);
+  assert.deepEqual(filteredCards.map(askOf), [
+    [{ text: '💬 Задать вопрос', callback_data: 'ask:A1' }],
+    [{ text: '💬 Задать вопрос', callback_data: 'ask:A4' }],
+  ]);
+  assert.deepEqual(filteredCards.map(m => m.replyMarkup.inline_keyboard[1]), [
+    [{ text: '🔗 Открыть в ЕИС', url: 'https://x/1' }],
+    [{ text: '🔗 Открыть в ЕИС', url: 'https://x/4' }],
+  ]);
+  assert.doesNotMatch(filtered.map(m => m.text).join('\n'), /Ремонт моста|Ремонт тротуара/);
+  const kbFiltered = filteredCards[1].replyMarkup.inline_keyboard;
+  assert.equal(kbFiltered[2][0].callback_data, 'nav:list:kostroma');
+  assert.equal(kbFiltered[3][0].text, 'Все (4)');
+  assert.equal(kbFiltered[3][1].text, '✓ Кострома (2)');
+
+  // /list по области: одна закупка — шапка и одна карточка с её кнопкой.
   const single = buildListMessages(items, { now, region: 'ivanovo' });
-  assert.deepEqual(single[0].replyMarkup.inline_keyboard[0], [{ text: '💬 Задать вопрос по закупке № 1', callback_data: 'ask:A3' }]);
+  assert.equal(single.length, 2);
+  assert.match(single[1].text, /Ремонт тротуара/);
+  assert.deepEqual(single[1].replyMarkup.inline_keyboard[0], [{ text: '💬 Задать вопрос', callback_data: 'ask:A3' }]);
 
   // Пустой список: кнопок вопросов нет, остаются только режимы и области.
   const empty = buildListMessages([], { now });
+  assert.equal(empty.length, 1);
   const kbEmpty = empty[0].replyMarkup.inline_keyboard;
   assert.equal(kbEmpty.flat().some(b => String(b.callback_data || '').startsWith('ask:')), false);
   assert.equal(kbEmpty[0][0].callback_data, 'nav:list:all');
@@ -498,10 +551,13 @@ await test('кнопка «Прислать список» не меняет ж�
   const r = await h.alerts.sendList(own.items, { keyword: own.keyword });
   assert.equal(r.ok, true);
   assert.equal(r.count, 2);
-  assert.equal(r.messages, 1);
-  assert.equal(h.sends.length, 2, 'приветствие + перечень');
-  assert.match(h.sends[1].text, /Ремонт дороги/);
-  assert.match(h.sends[1].text, /Ремонт моста/);
+  assert.equal(r.messages, 3, 'шапка + две отдельные карточки');
+  assert.equal(h.sends.length, 4, 'приветствие + шапка + две карточки');
+  assert.match(h.sends[1].text, /В списке 2 закупки/);
+  assert.match(h.sends[2].text, /^1\. <b>Ремонт дороги<\/b>/);
+  assert.match(h.sends[3].text, /^2\. <b>Ремонт моста<\/b>/);
+  assert.deepEqual(h.sends[2].replyMarkup.inline_keyboard[0], [{ text: '💬 Задать вопрос', callback_data: 'ask:A1' }]);
+  assert.deepEqual(h.sends[3].replyMarkup.inline_keyboard[0], [{ text: '💬 Задать вопрос', callback_data: 'ask:A2' }]);
   assert.equal(h.alerts.status().sentTotal, before, 'перечень не должен помечать закупки известными');
 });
 
@@ -1032,10 +1088,12 @@ await test('старый рекомендательный снимок: при �
 
   const r = await h.alerts.sendList(oldSnap.items, { keyword: oldSnap.keyword });
   assert.equal(r.count, 1);
-  assert.equal(h.sends.length, 1);
-  assert.match(h.sends[0].text, /Ремонт дороги/);
-  assert.doesNotMatch(h.sends[0].text, /Не наша закупка/);
-  assert.doesNotMatch(h.sends[0].text, /ИИ: не наша/);
+  assert.equal(h.sends.length, 2, 'шапка + одна карточка');
+  assert.match(h.sends[0].text, /В списке 1 закупка/);
+  assert.match(h.sends[1].text, /Ремонт дороги/);
+  assert.doesNotMatch(h.sends[0].text + h.sends[1].text, /Не наша закупка/);
+  assert.doesNotMatch(h.sends[0].text + h.sends[1].text, /ИИ: не наша/);
+  assert.deepEqual(h.sends[1].replyMarkup.inline_keyboard[0], [{ text: '💬 Задать вопрос', callback_data: 'ask:A1' }]);
 }));
 
 await test('сообщения не уходят пачкой: между отправками держится пауза', async () => {

@@ -580,7 +580,11 @@ await test('Telegram: предупреждения ИИ в сообщениях,
   assert.doesNotMatch(buildPurchaseMessage(keep, { now }).text, /ИИ:/);
 
   const check = { ...base, ai: { relevant: true, confidence: 0.6, reason: 'нужно проверить', suggested: 'check' } };
-  const list = buildListMessages([check], { search: { mode: 'topics', topics: ['roads'] }, now })[0].text;
+  // [0] — шапка списка, [1] — отдельная карточка закупки с вердиктом ИИ.
+  const listMsgs = buildListMessages([check], { search: { mode: 'topics', topics: ['roads'] }, now });
+  assert.equal(listMsgs.length, 2, 'шапка + одна карточка');
+  const list = listMsgs[1].text;
+  assert.deepEqual(listMsgs[1].replyMarkup.inline_keyboard[0], [{ text: '💬 Задать вопрос', callback_data: 'ask:T1' }]);
   assert.match(list, /ИИ: проверить \(60%\) — нужно проверить/);
   assert.match(list, /<blockquote>🤖 <i>ИИ: проверить \(60%\) — нужно проверить<\/i><\/blockquote>/);
   const listHtml = validateTelegramHtml(list);
