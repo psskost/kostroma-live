@@ -5,8 +5,9 @@ import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import {
   verifyInitData, signInitData, parseInitData, buildDataCheckString, describeInitFailure,
-  pcMenuButton, installPcMenuButtons, pcGroupCommands, installPcGroupMenu,
+  pcMenuButton, installPcMenuButtons,
 } from '../lib/pc-app.mjs';
+import { BOT_MENU, groupMenuCommands, installGroupMenu } from '../lib/commands.mjs';
 
 let passed = 0;
 let failed = 0;
@@ -158,17 +159,21 @@ await test('сбой установки одному владельцу не м�
   assert.ok(logs.some(m => /меню установлено/.test(m)));
 });
 
-await test('меню группы: один пункт pc с описанием «Компьютер»', () => {
-  const cmds = pcGroupCommands();
-  assert.equal(cmds.length, 1);
-  assert.equal(cmds[0].command, 'pc');
-  assert.ok(/Компьютер/.test(cmds[0].description));
+await test('меню группы: все команды закупок из BOT_MENU, включая «Компьютер» (/pc)', () => {
+  const cmds = groupMenuCommands();
+  assert.deepEqual(cmds, BOT_MENU);
+  assert.ok(cmds.length > 1);
+  const names = cmds.map(c => c.command);
+  for (const name of ['start', 'list', 'today', 'week', 'region', 'status', 'refresh', 'key', 'topics', 'on', 'off', 'pc', 'wake', 'shutdown', 'help']) {
+    assert.ok(names.includes(name), 'в меню группы нет команды ' + name);
+  }
+  assert.ok(/компьютер/i.test(cmds.find(c => c.command === 'pc').description));
 });
 
 await test('установка меню группы: setMyCommands для all_group_chats и этого чата, владельцев не трогает', async () => {
   const calls = [];
   const client = { call: async (method, params) => { calls.push({ method, params }); return true; } };
-  const r = await installPcGroupMenu(client, { chatId: -1005688913268 });
+  const r = await installGroupMenu(client, { chatId: -1005688913268 });
   assert.equal(r.ok, true);
   assert.equal(r.installed, 2);
   assert.equal(r.failed, 0);
@@ -176,8 +181,8 @@ await test('установка меню группы: setMyCommands для all_g
   assert.ok(calls.every(c => c.method === 'setMyCommands'));
   assert.deepEqual(calls[0].params.scope, { type: 'all_group_chats' });
   assert.deepEqual(calls[1].params.scope, { type: 'chat', chat_id: -1005688913268 });
-  assert.deepEqual(calls[0].params.commands, pcGroupCommands());
-  assert.deepEqual(calls[1].params.commands, pcGroupCommands());
+  assert.deepEqual(calls[0].params.commands, BOT_MENU);
+  assert.deepEqual(calls[1].params.commands, BOT_MENU);
   // Никаких setChatMenuButton с отрицательным chat_id: Bot API их не принимает.
   assert.ok(calls.every(c => c.method !== 'setChatMenuButton'));
 });
@@ -186,14 +191,14 @@ await test('меню группы: без chat_id вызова нет, ошиб�
   const calls = [];
   const client = { call: async (method, params) => { calls.push({ method, params }); throw new Error('Bad Request: chat not found'); } };
   const logs = [];
-  const noChat = await installPcGroupMenu(client, { chatId: 0 });
+  const noChat = await installGroupMenu(client, { chatId: 0 });
   assert.equal(noChat.ok, false);
   assert.equal(calls.length, 0);
-  const bad = await installPcGroupMenu(client, { chatId: -1005688913268, log: m => logs.push(m) });
+  const bad = await installGroupMenu(client, { chatId: -1005688913268, log: m => logs.push(m) });
   assert.equal(bad.ok, false);
   assert.equal(calls.length, 2);
   assert.equal(bad.failed, 2);
-  assert.ok(logs.some(m => /меню группы не установлено/.test(m)));
+  assert.ok(logs.some(m => /команды не установлены/.test(m)));
 });
 
 await test('меню группы: если один scope не принят, второй всё равно ставится', async () => {
@@ -204,12 +209,12 @@ await test('меню группы: если один scope не принят, в
     if (params.scope.type === 'all_group_chats') throw new Error('Bad Request: scope rejected');
     return true;
   } };
-  const r = await installPcGroupMenu(client, { chatId: -1005688913268, log: m => logs.push(m) });
+  const r = await installGroupMenu(client, { chatId: -1005688913268, log: m => logs.push(m) });
   assert.equal(r.ok, false);
   assert.equal(r.installed, 1);
   assert.equal(r.failed, 1);
   assert.equal(calls.length, 2);
-  assert.ok(logs.some(m => /меню группы не установлено/.test(m)));
+  assert.ok(logs.some(m => /команды не установлены/.test(m)));
 });
 
 if (failed) {

@@ -9,7 +9,7 @@ import path from 'node:path';
 import { runRefresh, createSession, loadSeedOrgs } from './lib/refresh.mjs';
 import { loadSnapshot, loadOrgCache, loadJson, saveJson, DATA_DIR } from './lib/store.mjs';
 import { Alerts, mergeCandidates } from './lib/alerts.mjs';
-import { BotCommands, cleanKeyword } from './lib/commands.mjs';
+import { BotCommands, cleanKeyword, installGroupMenu } from './lib/commands.mjs';
 import { resolveSearch } from './lib/topics.mjs';
 import { applyEnvToken, applyBindingSeed, bindHost } from './lib/bootstrap.mjs';
 import { samePageRequest } from './lib/access.mjs';
@@ -18,7 +18,7 @@ import { createWakeService } from './lib/wake.mjs';
 import { createTelegramRelay } from './lib/tg-relay.mjs';
 import { Presence } from './lib/presence.mjs';
 import { createPcControl, wakeErrorMessage } from './lib/pc-control.mjs';
-import { PC_APP_PATH, verifyInitData, describeInitFailure, installPcMenuButtons, installPcGroupMenu } from './lib/pc-app.mjs';
+import { PC_APP_PATH, verifyInitData, describeInitFailure, installPcMenuButtons } from './lib/pc-app.mjs';
 import {
   SCHEDULE_STATE_FILE, SCHEDULE_SUMMARY, WINDOW_START, WINDOW_END,
   loadScheduleState, planNextRun, applyScheduleSuccess, applyScheduleFailure,
@@ -873,9 +873,9 @@ function start(port, attempt = 0) {
     // вместо списка команд — мини-приложение со статусом ПК и кнопкой вкл/выкл.
     installPcMenuButtons(alerts.client, { chatIds: relayOwnerIds(), log }).catch(() => {});
     // В группе «Закупки кострома» мини-приложение в меню недоступно (Telegram
-    // разрешает его только в личке). Оставляем в меню этой группы один пункт
-    // «Компьютер»: он отправляет /pc и присылает карточку со статусом и кнопкой.
-    installPcGroupMenu(alerts.client, {
+    // разрешает его только в личке). Там остаётся кнопка «/» со списком команд
+    // закупок: ставим для групп полный BOT_MENU, включая «Компьютер» (/pc).
+    installGroupMenu(alerts.client, {
       chatId: Number(alerts.config && alerts.config.target && alerts.config.target.id) || 0,
       log,
     }).catch(() => {});
