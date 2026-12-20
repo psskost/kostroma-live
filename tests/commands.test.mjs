@@ -17,6 +17,7 @@ import {
   validateTelegramHtml,
 } from '../lib/notify.mjs';
 import { mergeCandidates } from '../lib/alerts.mjs';
+import { WAKE_RETRY_AFTER_MS } from '../lib/presence.mjs';
 
 let passed = 0;
 let failed = 0;
@@ -1770,6 +1771,18 @@ await test('кнопка «Включить компьютер»: уже вкл�
   await waking.bot.pollOnce({ timeout: 0 });
   assert.equal(waking.calls.wake, 0);
   assert.match(waking.store.answers[0].text, /уже пробуждается/);
+});
+
+await test('кнопка «Разбудить ещё раз»: после паузы, пока ПК ещё не на связи, отправляет новый сигнал', async () => {
+  const retryView = { ...pcViews.waking, lastWakeAt: new Date(NOW - WAKE_RETRY_AFTER_MS - 1).toISOString() };
+  const p = await readyPoller({ targetId: PC_GROUP, getOwnerIds: () => [PC_OWNER], getPcStatus: () => retryView, wake: async () => ({ ok: true }) });
+  p.store.pending.push(pcCallbackUpdate({ from: PC_OWNER, data: 'pc:wake', callbackId: 'pcw-retry' }));
+  await p.bot.pollOnce({ timeout: 0 });
+  assert.equal(p.calls.wake, 1);
+  assert.match(p.store.answers[0].text, /Бужу компьютер/);
+  assert.equal(p.store.sent.length, 0, 'успешный повтор не засоряет чат');
+  assert.equal(p.bot.status().stats.wake, 1);
+  assert.equal(validateTelegramHtml(p.store.answers[0].text || '').ok, true);
 });
 
 await test('ошибка роутера при нажатии кнопки: всплывающая подсказка и понятное сообщение без секретов', async () => {

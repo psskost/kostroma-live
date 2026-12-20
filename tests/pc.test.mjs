@@ -2,7 +2,7 @@
 // и пробуждение через тот же wakeService, что у /wake. Без сети: роутер и
 // время подменяются заглушками.
 import assert from 'node:assert/strict';
-import { Presence, WAKE_TIMEOUT_MS } from '../lib/presence.mjs';
+import { Presence, WAKE_TIMEOUT_MS, WAKE_RETRY_AFTER_MS } from '../lib/presence.mjs';
 import { createPcControl, pcStatus, wakeErrorMessage, PC_WAKE_ERRORS, WAKE_COOLDOWN_MS } from '../lib/pc-control.mjs';
 
 let passed = 0;
@@ -157,6 +157,30 @@ await test('два одновременных нажатия дают один �
   assert.equal(r1.ok, true);
   assert.equal(r2.ok, true);
   assert.equal(t.calls.length, 1);
+});
+
+await test('повторный сигнал: первые 20 секунд не дублируется, после паузы пакет отправляется ещё раз', async () => {
+  const t = make();
+  await t.presence.tick();
+  const first = await t.control.wake();
+  await settle();
+  assert.equal(first.ok, true);
+  assert.equal(t.calls.length, 1);
+  t.advance(WAKE_RETRY_AFTER_MS - 1);
+  const early = await t.control.wake();
+  assert.equal(early.alreadyWaking, true);
+  assert.equal(t.calls.length, 1, 'ранний повтор не отправляет второй пакет');
+  t.advance(1);
+  const retry = await t.control.wake();
+  await settle();
+  assert.equal(retry.ok, true);
+  assert.equal(t.calls.length, 2, 'после паузы разрешён повторный магический пакет');
+  assert.equal(t.presence.state.status, 'waking');
+  assert.equal(t.presence.state.lastWakeAt, t.now(), 'таймер ожидания начинается заново');
+  t.advance(WAKE_RETRY_AFTER_MS + 1);
+  t.presence.noteActivity();
+  await t.presence.tick();
+  assert.equal(t.control.status().status, 'online', 'после повтора ПК всё равно становится зелёным по активности DSH');
 });
 
 await test('ошибка роутера: ok:false, понятный текст, статус остаётся offline; частый повтор — too_often', async () => {

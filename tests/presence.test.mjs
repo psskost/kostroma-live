@@ -352,7 +352,8 @@ await test('пробуждение и выключение меняют текс
   for (const chatId of [GROUP, OWNER]) {
     const edit = editsTo(t.client, chatId).pop();
     assert.match(edit.params.text, /🟡 <b>Пробуждаю компьютер…<\/b>/);
-    assert.deepEqual(edit.params.reply_markup, { inline_keyboard: [] }, 'пока грузится, кнопки нет');
+    assert.match(edit.params.text, /1–2 минуты/);
+    assert.deepEqual(edit.params.reply_markup, { inline_keyboard: [[{ text: '🔄 Разбудить ещё раз', callback_data: PC_CALLBACK.wake }]] }, 'пока грузится, доступна кнопка повторного сигнала');
   }
   t.client.calls.length = 0;
   t.advance(25_000);
@@ -430,7 +431,7 @@ await test('готовая карточка: единый HTML, состояни
   assert.equal(online.replyMarkup.inline_keyboard[0][0].callback_data, 'pc:off');
   const offline = buildPresenceMessage('offline', Date.now());
   assert.equal(offline.replyMarkup.inline_keyboard[0][0].callback_data, 'pc:wake');
-  assert.deepEqual(buildPresenceMessage('waking', Date.now()).replyMarkup, { inline_keyboard: [] });
+  assert.deepEqual(buildPresenceMessage('waking', Date.now()).replyMarkup, { inline_keyboard: [[{ text: '🔄 Разбудить ещё раз', callback_data: 'pc:wake' }]] });
   assert.deepEqual(buildPresenceMessage('shutting_down', Date.now()).replyMarkup, { inline_keyboard: [] });
   assert.deepEqual(buildPresenceMessage('unknown', Date.now()).replyMarkup, { inline_keyboard: [] });
   assert.deepEqual(buildPresenceMessage('offline', Date.now(), { configured: false }).replyMarkup, { inline_keyboard: [] });
