@@ -144,6 +144,33 @@
   .hero-side{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
   .btn.theme-btn{padding:9px 12px;font-size:12.5px;white-space:nowrap}
 
+  /* ── пиктограмма компьютера в шапке ── */
+  /* Зелёная — ПК включён и на связи; красная — выключен, нажатие будит его; */
+  /* жёлтая пульсирует, пока роутер отправил сигнал и ПК загружается. */
+  .pc-btn{
+    display:inline-flex;align-items:center;gap:9px;padding:7px 14px 7px 10px;border-radius:999px;
+    background:var(--panel);border:1px solid var(--line);color:var(--muted-2);
+    font-family:inherit;font-size:12.5px;font-weight:650;line-height:1.2;white-space:nowrap;
+    cursor:default;transition:background .2s,border-color .2s,color .2s,box-shadow .2s;
+    backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);
+  }
+  .pc-btn:focus-visible{outline:2px solid rgba(var(--blue-rgb),.65);outline-offset:2px}
+  .pc-btn .pc-icon{width:22px;height:22px;flex:0 0 auto;display:block}
+  .pc-btn .pc-body{fill:currentColor}
+  .pc-btn .pc-screen{fill:var(--bg)}
+  .pc-btn .pc-stand{fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round}
+  .pc-btn[data-state="online"]{color:var(--ok);border-color:rgba(var(--green-rgb),.5);background:rgba(var(--green-rgb),.13);box-shadow:0 0 0 3px rgba(var(--green-rgb),.10)}
+  .pc-btn[data-state="online"]:hover{background:rgba(var(--green-rgb),.18)}
+  .pc-btn[data-state="offline"]{color:var(--danger);border-color:rgba(var(--red-rgb),.5);background:rgba(var(--red-rgb),.10);cursor:pointer}
+  .pc-btn[data-state="offline"]:hover{background:rgba(var(--red-rgb),.16);box-shadow:0 0 0 3px rgba(var(--red-rgb),.10)}
+  .pc-btn[data-state="unknown"]{cursor:pointer}
+  .pc-btn[data-state="unknown"]:hover{border-color:var(--line-strong);background:var(--panel-2)}
+  .pc-btn[data-state="waking"],.pc-btn[data-state="sending"]{color:var(--warn);border-color:rgba(var(--amber-rgb),.5);background:rgba(var(--amber-rgb),.12)}
+  .pc-btn[data-state="waking"] .pc-icon,.pc-btn[data-state="sending"] .pc-icon{animation:pcblink 1.15s ease-in-out infinite}
+  .pc-btn[data-state="shutting_down"]{color:var(--danger);border-color:rgba(var(--red-rgb),.5);background:rgba(var(--red-rgb),.10)}
+  @keyframes pcblink{0%,100%{opacity:1}50%{opacity:.38}}
+  @media (prefers-reduced-motion:reduce){.pc-btn .pc-icon{animation:none !important}}
+
   /* ── панели ── */
   .panel{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);backdrop-filter:blur(10px)}
 
@@ -380,6 +407,10 @@
       </div>
     </div>
     <div class="hero-side">
+      <button class="pc-btn" id="pcBtn" type="button" data-state="loading" aria-label="Компьютер: состояние проверяется" title="Состояние домашнего компьютера">
+        <svg class="pc-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect class="pc-body" x="2" y="3.2" width="20" height="13.6" rx="2.6"/><rect class="pc-screen" x="4.1" y="5.3" width="15.8" height="9.4" rx="1.3"/><path class="pc-stand" d="M8.6 20.4h6.8M12 17v3.4"/></svg>
+        <span id="pcText">Компьютер…</span>
+      </button>
       <button class="btn theme-btn" id="themeBtn" type="button" title="Переключить светлую и тёмную тему">
         <span id="themeIcon" aria-hidden="true">🌙</span><span id="themeText">Тёмная тема</span>
       </button>
@@ -602,6 +633,7 @@
   const els = {
     live: $('#live'), liveText: $('#liveText'), subtitle: $('#subtitle'),
     themeBtn: $('#themeBtn'), themeIcon: $('#themeIcon'), themeText: $('#themeText'),
+    pcBtn: $('#pcBtn'), pcText: $('#pcText'),
     q: $('#q'), sort: $('#sort'), activeOnly: $('#activeOnly'),
     refreshBtn: $('#refreshBtn'), keyword: $('#keyword'), applyKeyword: $('#applyKeyword'),
     searchModeLabel: $('#searchModeLabel'), searchTopicsText: $('#searchTopicsText'),
@@ -672,6 +704,9 @@
     tickTimer: null,
     lastDataAt: null,
     toastTimer: null,
+    pc: null,
+    pcBusy: false,
+    pcTimer: null,
   };
 
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -735,6 +770,91 @@
     clearTimeout(S.toastTimer);
     S.toastTimer = setTimeout(() => els.toast.classList.remove('on'), 4200);
   }
+
+  // ── пиктограмма домашнего компьютера ─────────────────────────────────────
+  // Состояние приходит с сервера: online — ПК включён и шлюз DSH на связи;
+  // offline — выключен или спит; waking — роутер уже отправил Wake-on-LAN.
+  // Нажатие на красную пиктограмму просит сервер разбудить ПК тем же роутером
+  // Keenetic, что и команда /wake в Telegram. Цвет рисует CSS по data-state.
+  const PC_LABELS = {
+    online: 'Компьютер включён',
+    offline: 'Компьютер выключен',
+    waking: 'Пробуждаю…',
+    sending: 'Отправляю сигнал…',
+    shutting_down: 'Выключается…',
+    unknown: 'Компьютер…',
+    loading: 'Компьютер…',
+  };
+  const PC_HINTS = {
+    online: 'Компьютер включён и на связи',
+    offline: 'Нажмите, чтобы включить компьютер',
+    waking: 'Сигнал отправлен. Обычно компьютер загружается 20–60 секунд — иконка позеленеет, когда он выйдет на связь',
+    sending: 'Отправляю роутеру команду пробуждения…',
+    shutting_down: 'Компьютер завершает работу',
+    unknown: 'Состояние компьютера проверяется',
+    loading: 'Состояние компьютера проверяется',
+  };
+
+  function renderPc() {
+    if (!els.pcBtn) return;
+    const state = S.pcBusy ? 'sending' : ((S.pc && S.pc.status) || 'loading');
+    const label = PC_LABELS[state] || PC_LABELS.unknown;
+    const hint = PC_HINTS[state] || PC_HINTS.unknown;
+    els.pcBtn.dataset.state = state;
+    els.pcBtn.title = hint;
+    els.pcBtn.setAttribute('aria-label', 'Компьютер: ' + hint);
+    els.pcBtn.setAttribute('aria-busy', state === 'sending' || state === 'waking' ? 'true' : 'false');
+    els.pcText.textContent = label;
+  }
+
+  function applyPc(data) {
+    if (!data || typeof data !== 'object' || !data.status) return;
+    S.pc = { status: data.status, online: !!data.online, lastSeenAt: data.lastSeenAt || null };
+    renderPc();
+  }
+
+  // Статус меняется на сервере (ПК загрузился или выключился), поэтому
+  // страница спрашивает его отдельно и часто — раз в 2,5 секунды.
+  async function refreshPc() {
+    if (isFile || S.pcBusy) return;
+    try {
+      const res = await fetch('/api/pc/status', { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data && data.ok !== false) applyPc(data);
+    } catch (e) { /* нет связи — live-индикатор в шапке уже показывает это */ }
+  }
+
+  if (els.pcBtn) els.pcBtn.addEventListener('click', async () => {
+    if (isFile) { toast('Пиктограмма работает на странице закупок, открытой через сервер'); return; }
+    if (S.pcBusy) return;
+    const st = (S.pc && S.pc.status) || 'unknown';
+    if (st === 'online') { toast('Компьютер уже включён и на связи'); return; }
+    if (st === 'waking') { toast('Компьютер уже пробуждается — обычно это занимает 20–60 секунд'); return; }
+    if (st === 'shutting_down') { toast('Компьютер выключается — попробуйте включить чуть позже'); return; }
+    S.pcBusy = true;
+    renderPc();
+    let data = null;
+    let httpOk = false;
+    try {
+      const res = await fetch('/api/pc/wake', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      httpOk = res.ok;
+      data = await res.json().catch(() => null);
+    } catch (e) { data = null; }
+    S.pcBusy = false;
+    if (data && data.status) applyPc(data);
+    renderPc();
+    if (httpOk && data && data.ok) {
+      if (data.alreadyOnline) toast('Компьютер уже включён и на связи');
+      else if (data.alreadyWaking) toast('Компьютер уже пробуждается — обычно это занимает 20–60 секунд');
+      else toast('Сигнал отправлен. Обычно компьютер загружается 20–60 секунд — иконка позеленеет, когда он выйдет на связь');
+    } else if (data && data.error) {
+      toast('Не удалось включить компьютер: ' + data.error);
+    } else {
+      toast('Нет связи с сервером закупок — команда не отправлена');
+    }
+    refreshPc();
+  });
 
   function itemTopicTitles(x) {
     if (Array.isArray(x.topicTitles) && x.topicTitles.length) return x.topicTitles.filter(Boolean);
@@ -1369,6 +1489,7 @@
   }
 
   function renderAll() {
+    renderPc();
     renderSearch();
     renderFilters();
     renderStats();
@@ -1391,6 +1512,7 @@
     if (data.search) S.search = data.search;
     if (data.state) S.state = data.state;
     if (data.alerts) S.alerts = data.alerts;
+    if (data.pc) applyPc(data.pc);
     S.lastDataAt = Date.now();
     renderAll();
   }
@@ -1654,6 +1776,12 @@
     fileWarn(true);
     setLive('нет связи с сервером', 'err');
   }
+
+  // Пиктограмма ПК: первый запрос сразу, дальше — опрос, пока вкладка видима.
+  renderPc();
+  refreshPc();
+  S.pcTimer = setInterval(() => { if (document.visibilityState !== 'hidden') refreshPc(); }, 2500);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshPc(); });
 
   load();
   connect();

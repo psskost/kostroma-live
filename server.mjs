@@ -17,6 +17,7 @@ import { aiConfig } from './lib/ai.mjs';
 import { createWakeService } from './lib/wake.mjs';
 import { createTelegramRelay } from './lib/tg-relay.mjs';
 import { Presence } from './lib/presence.mjs';
+import { createPcControl, wakeErrorMessage } from './lib/pc-control.mjs';
 import {
   SCHEDULE_STATE_FILE, SCHEDULE_SUMMARY, WINDOW_START, WINDOW_END,
   loadScheduleState, planNextRun, applyScheduleSuccess, applyScheduleFailure,
@@ -168,6 +169,10 @@ const presence = new Presence({
   log,
 });
 
+// Пиктограмма «Компьютер» на странице закупок: состояние домашнего ПК и
+// кнопка пробуждения (тот же роутер и Wake-on-LAN, что у /wake в Telegram).
+const pcControl = createPcControl({ presence, wakeService, log });
+
 // Единый Telegram-контур «Закупок Костромы»: облачный бот сам опрашивает
 // Telegram, а локальный DSH-шлюз получает входящие события из его очереди и
 // отвечает токеном этого же бота. Так вся переписка идёт через @kostroma_zakupki_bot:
@@ -257,6 +262,7 @@ function view() {
   return {
     ok: true, snapshot, state, keyword: search.label, search,
     alerts: alerts.status(), commands: commands.status(), schedule: currentScheduleView(),
+    pc: pcControl.status(),
   };
 }
 
@@ -564,10 +570,36 @@ async function handler(req, res) {
       'X-Accel-Buffering': 'no',
     });
     res.write(': подключено\n\n');
-    res.write(`event: snapshot\ndata: ${JSON.stringify({ snapshot, state, alerts: alerts.status(), schedule: currentScheduleView() })}\n\n`);
+    res.write(`event: snapshot\ndata: ${JSON.stringify({ snapshot, state, alerts: alerts.status(), schedule: currentScheduleView(), pc: pcControl.status() })}\n\n`);
     clients.add(res);
     req.on('close', () => clients.delete(res));
     return;
+  }
+
+  // Пиктограмма «Компьютер» на странице закупок. GET — только состояние
+  // (включён / выключен / пробуждается), без логинов, адреса роутера и MAC.
+  if (req.method === 'GET' && pathname === '/api/pc/status') {
+    return json(res, 200, { ok: true, ...pcControl.status() });
+  }
+  // POST — попросить роутер разбудить ПК. Только со страницы закупок
+  // (same-origin): запрос с чужого сайта отклоняется и роутер не вызывается.
+  if (pathname === '/api/pc/wake') {
+    if (req.method !== 'POST') return json(res, 405, { ok: false, error: 'метод не поддерживается' });
+    if (!localRequest(req)) return json(res, 403, { ok: false, error: 'запрос с чужого сайта отклонён' });
+    let result;
+    try { result = await pcControl.wake(); }
+    catch (e) {
+      log('Пиктограмма ПК: неожиданная ошибка — ' + String((e && e.message) || e).slice(0, 160));
+      result = { ok: false, code: 'unavailable' };
+    }
+    const current = pcControl.status();
+    if (result && result.ok) {
+      if (!result.alreadyOnline && !result.alreadyWaking) log('Пиктограмма ПК: роутер подтвердил отправку сигнала пробуждения.');
+      return json(res, 200, { ok: true, ...current, alreadyOnline: !!result.alreadyOnline, alreadyWaking: !!result.alreadyWaking });
+    }
+    const code = (result && result.code) || 'unavailable';
+    if (code !== 'too_often') log('Пиктограмма ПК: пробуждение не выполнено (' + code + ').');
+    return json(res, code === 'too_often' ? 429 : code === 'not_configured' ? 503 : 502, { ok: false, ...current, code, error: wakeErrorMessage(code) });
   }
 
   if (pathname.startsWith('/api/alerts')) {
