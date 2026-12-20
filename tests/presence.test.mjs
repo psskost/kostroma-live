@@ -207,6 +207,33 @@ await test('/shutdown: если ПК не выключился, статус в�
   assert.equal(t.presence.state.status, 'online');
 });
 
+await test('/shutdown: без свежей активности после паузы карточка не зеленеет ложно, а становится офлайн', async () => {
+  const t = make({ powerTtlMs: 500, offlineAfterMs: 5000 });
+  t.presence.noteActivity();
+  await t.presence.tick(); // online
+  t.client.calls.length = 0;
+  t.advance(100);
+  assert.deepEqual(t.presence.requestShutdown(), { ok: true });
+  await settle();
+  assert.equal(t.presence.state.status, 'shutting_down');
+  t.presence.takePower(); // локальный агент забрал команду и запустил shutdown.exe
+  // Одна последняя активность во время 8-секундной паузы Windows (например,
+  // уже начатый getUpdates) не должна считаться признаком жизни после паузы.
+  t.advance(200);
+  t.presence.noteActivity();
+  t.client.calls.length = 0;
+  t.advance(600); // срок команды (500 мс) истёк, lastSeenAt ещё в пределах offlineAfterMs
+  await t.presence.tick();
+  assert.equal(t.presence.state.status, 'shutting_down', 'без активности после паузы нельзя показывать «включён»');
+  assert.equal(texts(t.client, 'sendMessage').filter(s => /DSH на связи/.test(s)).length, 0, 'ложного уведомления о загрузке быть не должно');
+  assert.equal(texts(t.client, 'editMessageText').some(s => /Компьютер включён/.test(s)), false);
+  t.advance(4800); // lastSeenAt устарел: ПК выключился
+  await t.presence.tick();
+  assert.equal(t.presence.state.status, 'offline');
+  assert.match(texts(t.client, 'editMessageText').pop(), /Компьютер выключен/);
+  assert.equal(t.client.calls.filter(c => c.method === 'editMessageText').pop().params.reply_markup.inline_keyboard[0][0].callback_data, PC_CALLBACK.wake);
+});
+
 await test('ошибка Telegram не ломает tick и повторяется на следующем цикле', async () => {
   const client = { calls: 0, async call() { this.calls++; throw new Error('Telegram недоступен'); } };
   const t = make({ client });
