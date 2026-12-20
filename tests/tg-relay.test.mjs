@@ -328,10 +328,20 @@ await test('/shutdown и /wake в личке владельца — облачн
   assert.equal(relayOwner.isOwnerPrivateWake(msg('/wake')), true);
   assert.equal(relayOwner.isOwnerPrivateWake(msg('/shutdown')), true);
   assert.equal(relayOwner.isOwnerPrivateWake(msg('выключи компьютер')), true);
+  // Карточка «Компьютер» с кнопками — тоже облачная команда, в том числе в личке.
+  assert.equal(relayOwner.isOwnerPrivateWake(msg('/pc')), true);
+  assert.equal(relayOwner.isOwnerPrivateWake(msg('/pc@kostroma_zakupki_bot')), true);
+  assert.equal(relayOwner.isOwnerPrivateWake(msg('компьютер')), true);
+  assert.equal(relayOwner.isOwnerPrivateWake(msg('мой компьютер')), true);
+  assert.equal(relayOwner.isOwnerPrivateWake(msg('состояние компьютера')), true);
+  assert.equal(relayOwner.isOwnerPrivateWake(msg('статус компьютера')), true);
   assert.equal(relayOwner.isOwnerPrivateWake(msg('/list')), false);
   assert.equal(relayOwner.isOwnerPrivateWake(msg('/help')), false);
+  assert.equal(relayOwner.isOwnerPrivateWake(msg('просто текст про компьютер')), false, 'обычная переписка остаётся DSH');
   const stranger = { from: { id: 999, is_bot: false }, chat: { id: 999, type: 'private' }, text: '/shutdown' };
   assert.equal(relayOwner.isOwnerPrivateWake(stranger), false, 'посторонний выключить ПК не может');
+  const strangerPc = { from: { id: 999, is_bot: false }, chat: { id: 999, type: 'private' }, text: '/pc' };
+  assert.equal(relayOwner.isOwnerPrivateWake(strangerPc), false, 'посторонний карточку ПК в личке не получит');
 });
 
 } finally {
