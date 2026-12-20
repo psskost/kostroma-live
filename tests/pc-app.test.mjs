@@ -165,15 +165,19 @@ await test('меню группы: один пункт pc с описанием 
   assert.ok(/Компьютер/.test(cmds[0].description));
 });
 
-await test('установка меню группы: setMyCommands только для этого чата, владельцев не трогает', async () => {
+await test('установка меню группы: setMyCommands для all_group_chats и этого чата, владельцев не трогает', async () => {
   const calls = [];
   const client = { call: async (method, params) => { calls.push({ method, params }); return true; } };
   const r = await installPcGroupMenu(client, { chatId: -1005688913268 });
   assert.equal(r.ok, true);
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].method, 'setMyCommands');
-  assert.deepEqual(calls[0].params.scope, { type: 'chat', chat_id: -1005688913268 });
+  assert.equal(r.installed, 2);
+  assert.equal(r.failed, 0);
+  assert.equal(calls.length, 2);
+  assert.ok(calls.every(c => c.method === 'setMyCommands'));
+  assert.deepEqual(calls[0].params.scope, { type: 'all_group_chats' });
+  assert.deepEqual(calls[1].params.scope, { type: 'chat', chat_id: -1005688913268 });
   assert.deepEqual(calls[0].params.commands, pcGroupCommands());
+  assert.deepEqual(calls[1].params.commands, pcGroupCommands());
   // Никаких setChatMenuButton с отрицательным chat_id: Bot API их не принимает.
   assert.ok(calls.every(c => c.method !== 'setChatMenuButton'));
 });
@@ -187,7 +191,24 @@ await test('меню группы: без chat_id вызова нет, ошиб�
   assert.equal(calls.length, 0);
   const bad = await installPcGroupMenu(client, { chatId: -1005688913268, log: m => logs.push(m) });
   assert.equal(bad.ok, false);
-  assert.equal(calls.length, 1);
+  assert.equal(calls.length, 2);
+  assert.equal(bad.failed, 2);
+  assert.ok(logs.some(m => /меню группы не установлено/.test(m)));
+});
+
+await test('меню группы: если один scope не принят, второй всё равно ставится', async () => {
+  const calls = [];
+  const logs = [];
+  const client = { call: async (method, params) => {
+    calls.push(params.scope);
+    if (params.scope.type === 'all_group_chats') throw new Error('Bad Request: scope rejected');
+    return true;
+  } };
+  const r = await installPcGroupMenu(client, { chatId: -1005688913268, log: m => logs.push(m) });
+  assert.equal(r.ok, false);
+  assert.equal(r.installed, 1);
+  assert.equal(r.failed, 1);
+  assert.equal(calls.length, 2);
   assert.ok(logs.some(m => /меню группы не установлено/.test(m)));
 });
 
