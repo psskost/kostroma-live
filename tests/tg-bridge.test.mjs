@@ -219,6 +219,94 @@ try {
     await getUpdates({ offset: got[got.length - 1].update_id + 1, timeout: 0 });
   });
 
+  await test('кнопки карточки «Компьютер» (pc:off, pc:wake, pc:show) — облачному боту в группе и в личке владельца', async () => {
+    await drain();
+    const pcButtons = [
+      callback('pc:off'),
+      callback('pc:wake'),
+      callback('pc:show'),
+      callback('pc:off', { chatId: ALLOWED }),
+      callback('pc:wake', { chatId: ALLOWED }),
+      callback('pc:show', { chatId: ALLOWED }),
+    ];
+    for (const u of pcButtons) {
+      assert.equal(relay.shouldBotCommandsHandle(u), true, 'облако должно обработать ' + u.callback_query.data + ' из чата ' + u.callback_query.message.chat.id);
+      assert.equal(relay.publish([u]), 0, 'кнопка ПК не должна уходить в DSH: ' + u.callback_query.data);
+    }
+    assert.deepEqual(await getUpdates({ timeout: 0 }), []);
+    // Посторонний в группе: событие всё равно облачное (облако само ответит отказом), DSH его не видит.
+    const foreign = callback('pc:off', { from: OTHER });
+    assert.equal(relay.shouldBotCommandsHandle(foreign), true);
+    assert.equal(relay.publish([foreign]), 0);
+    assert.deepEqual(await getUpdates({ timeout: 0 }), []);
+    // Остальные кнопки не задеты: регионы/вопросы — облаку, прочие — DSH.
+    const region = callback('reg:list:all');
+    assert.equal(relay.shouldBotCommandsHandle(region), true);
+    assert.equal(relay.publish([region]), 0);
+    const other = callback('approval:allow:42');
+    assert.equal(relay.shouldBotCommandsHandle(other), false);
+    assert.equal(relay.publish([other]), 1);
+    const got = await getUpdates({ timeout: 0 });
+    assert.deepEqual(got.map(u => u.callback_query.data), ['approval:allow:42']);
+    await getUpdates({ offset: got[0].update_id + 1, timeout: 0 });
+  });
+
+  await test('сквозной сценарий: нажатие «Выключить компьютер» из закупок и из лички доходит до BotCommands и ставит shutdown', async () => {
+    await drain();
+    const delivered = [];
+    const answers = [];
+    const sent = [];
+    let shutdownCalls = 0;
+    const pending = [
+      callback('pc:off'),
+      callback('pc:off', { chatId: ALLOWED }),
+    ];
+    const alerts = {
+      config: { token: CLOUD_TOKEN, target: { kind: 'chat', id: GROUP, title: 'Закупки кострома' } },
+      bot: { id: 555000111, username: 'kostroma_zakupki_bot' },
+      client: {
+        async getUpdates(params = {}) {
+          const offset = Number(params.offset) || 0;
+          return pending.filter(u => (Number(u.update_id) || 0) >= offset);
+        },
+        async setMyCommands() { return true; },
+        async answerCallbackQuery(params = {}) {
+          answers.push({ id: String(params.callbackQueryId ?? params.callback_query_id ?? ''), text: String(params.text || '') });
+          return true;
+        },
+        async sendMessage(params = {}) {
+          sent.push({ chatId: Number(params.chat_id), text: String(params.text || '') });
+          return { message_id: sent.length, chat: { id: Number(params.chat_id) } };
+        },
+      },
+      async sendTo(chatId, msg) { sent.push({ chatId: Number(chatId), text: String((msg && msg.text) || '') }); return { message_id: sent.length }; },
+      record: () => {},
+    };
+    const bot = new BotCommands({
+      alerts,
+      getSnapshot: () => null,
+      getOwnerIds: () => [ALLOWED],
+      getPcStatus: () => ({ status: 'online', online: true, configured: true }),
+      shutdown: async () => { shutdownCalls += 1; return { ok: true }; },
+      load: () => ({ botId: '', offset: 1, initialized: true, chats: [], stats: {} }),
+      save: () => {},
+      log: () => {},
+      pollTimeoutS: 0,
+      onUpdates: updates => { delivered.push(...updates.map(u => u.update_id)); return relay.publish(updates); },
+      shouldHandleUpdate: update => relay.shouldBotCommandsHandle(update),
+    });
+    const res = await bot.pollOnce({ timeout: 0 });
+    assert.equal(res.updates, 2);
+    assert.equal(delivered.length, 2, 'облачный бот получил оба нажатия');
+    assert.equal(res.handled, 2, 'оба нажатия обработаны облачным ботом, а не отброшены как кнопки DSH');
+    assert.equal(shutdownCalls, 2, 'каждое нажатие «Выключить компьютер» должно дойти до очереди команд локального агента');
+    assert.equal(answers.length, 2);
+    for (const a of answers) assert.match(a.text, /Выключаю компьютер/);
+    assert.equal(bot.status().stats.shutdown, 2);
+    assert.equal(sent.length, 0, 'успешное выключение не спамит в чат');
+    assert.deepEqual(await getUpdates({ timeout: 0 }), [], 'в очередь DSH нажатия кнопок ПК не попадают');
+  });
+
   await test('очередь: порядок, limit и подтверждение offset как в Telegram Bot API', async () => {
     await drain();
     const items = [message('раз'), message('два'), message('три')];
