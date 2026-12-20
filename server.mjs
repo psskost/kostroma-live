@@ -18,7 +18,7 @@ import { createWakeService } from './lib/wake.mjs';
 import { createTelegramRelay } from './lib/tg-relay.mjs';
 import { Presence } from './lib/presence.mjs';
 import { createPcControl, wakeErrorMessage } from './lib/pc-control.mjs';
-import { PC_APP_PATH, verifyInitData, describeInitFailure } from './lib/pc-app.mjs';
+import { PC_APP_PATH, verifyInitData, describeInitFailure, installPcMenuButtons } from './lib/pc-app.mjs';
 import {
   SCHEDULE_STATE_FILE, SCHEDULE_SUMMARY, WINDOW_START, WINDOW_END,
   loadScheduleState, planNextRun, applyScheduleSuccess, applyScheduleFailure,
@@ -869,6 +869,9 @@ function start(port, attempt = 0) {
     commands.start();
     // Онлайн-статус DSH: закреп в личке владельца и уведомление после загрузки ПК.
     presence.start();
+    // Кнопка «Компьютер» внизу слева в чате владельца (menu button Telegram):
+    // вместо списка команд — мини-приложение со статусом ПК и кнопкой вкл/выкл.
+    installPcMenuButtons(alerts.client, { chatIds: relayOwnerIds(), log }).catch(() => {});
     console.log('  онлайн-статус DSH: закреп «DSH на связи / офлайн» в личке владельца');
     // Планировщик: до 08:00 назначит 08:00; в окне догонит текущий слот, если
     // он ещё не обслужен; после 22:00 — завтра 08:00. Ручные запуски работают всегда.

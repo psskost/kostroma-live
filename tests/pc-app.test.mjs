@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import {
   verifyInitData, signInitData, parseInitData, buildDataCheckString, describeInitFailure,
+  pcMenuButton, installPcMenuButtons,
 } from '../lib/pc-app.mjs';
 
 let passed = 0;
@@ -119,6 +120,42 @@ await test('человекочитаемые причины отказа не п
   for (const reason of ['missing', 'bad_signature', 'bad_auth_date', 'expired', 'no_user', 'forbidden', 'not_configured']) {
     assert.ok(describeInitFailure(reason).length > 3);
   }
+});
+
+await test('кнопка меню — web_app со ссылкой на /pc', () => {
+  const b = pcMenuButton('https://example.test/pc');
+  assert.equal(b.type, 'web_app');
+  assert.equal(b.web_app.url, 'https://example.test/pc');
+  assert.ok(b.text.length > 0);
+});
+
+await test('установка кнопки меню: setChatMenuButton каждому владельцу один раз', async () => {
+  const calls = [];
+  const client = { call: async (method, params) => { calls.push({ method, params }); return true; } };
+  const r = await installPcMenuButtons(client, { chatIds: [7074094077, 5777205844, 7074094077], url: 'https://example.test/pc' });
+  assert.equal(r.ok, true);
+  assert.equal(r.installed, 2);
+  assert.equal(calls.length, 2);
+  assert.ok(calls.every(c => c.method === 'setChatMenuButton'));
+  assert.equal(calls[0].params.menu_button.web_app.url, 'https://example.test/pc');
+  assert.equal(calls[0].params.chat_id, 7074094077);
+});
+
+await test('сбой установки одному владельцу не мешает второму', async () => {
+  const calls = [];
+  const client = { call: async (method, params) => {
+    calls.push(params.chat_id);
+    if (params.chat_id === 7074094077) throw new Error('сеть недоступна');
+    return true;
+  } };
+  const logs = [];
+  const r = await installPcMenuButtons(client, { chatIds: [7074094077, 5777205844], url: 'https://example.test/pc', log: m => logs.push(m) });
+  assert.equal(r.ok, false);
+  assert.equal(r.installed, 1);
+  assert.equal(r.failed, 1);
+  assert.deepEqual(calls, [7074094077, 5777205844]);
+  assert.ok(logs.some(m => /не установлено/.test(m)));
+  assert.ok(logs.some(m => /меню установлено/.test(m)));
 });
 
 if (failed) {
