@@ -1,7 +1,7 @@
 // Проверки команд бота в Telegram: разбор сообщений, тексты ответов и опрос
 // getUpdates. Сеть не используется — клиент подменяется заглушкой.
 import assert from 'node:assert/strict';
-import { parseCommand, BotCommands, COMMANDS_FILE, ALLOWED_UPDATES, BOT_MENU, cleanKeyword } from '../lib/commands.mjs';
+import { parseCommand, BotCommands, COMMANDS_FILE, ALLOWED_UPDATES, BOT_MENU, cleanKeyword, parsePcCallbackData } from '../lib/commands.mjs';
 import {
   buildDeadlineMessages,
   buildHelpMessage,
@@ -100,6 +100,7 @@ function makePoller({
   setEnabled = null,
   wake = null,
   shutdown = null,
+  getPcStatus = null,
   isPrivateWakeOwner = null,
   getOwnerIds = null,
 } = {}) {
@@ -185,6 +186,7 @@ function makePoller({
     setEnabled: async enabled => { calls.enabled.push(enabled); return setEnabled ? setEnabled(enabled) : { ok: true }; },
     wake: wake ? async () => { calls.wake += 1; return wake(); } : null,
     shutdown: shutdown ? async () => { calls.shutdown += 1; return shutdown(); } : null,
+    getPcStatus,
     isPrivateWakeOwner,
     getOwnerIds,
     load: name => (name in files ? JSON.parse(JSON.stringify(files[name])) : null),
@@ -840,7 +842,7 @@ await test('меню команд ставится один раз — Telegram 
   assert.equal(p.store.menus.length, 1, 'меню не должно переставляться каждый цикл');
   // Логичный порядок: старт и списки → поиск → управление → справка.
   assert.deepEqual(p.store.menus[0].map(c => c.command), [
-    'start', 'list', 'today', 'week', 'region', 'status', 'refresh', 'key', 'topics', 'on', 'off', 'wake', 'shutdown', 'help',
+    'start', 'list', 'today', 'week', 'region', 'status', 'refresh', 'key', 'topics', 'on', 'off', 'pc', 'wake', 'shutdown', 'help',
   ]);
 });
 
@@ -1407,6 +1409,7 @@ await test('/wake при ошибке роутера не падает и объ
     ['unavailable', /Не удалось связаться с роутером/],
     ['not_confirmed', /не подтвердил отправку/],
     ['bad_response', /неожиданный ответ/],
+    ['too_often', /подождите несколько секунд/],
   ]) {
     const p = await readyPoller({ wake: async () => ({ ok: false, code, error: 'секретный пароль не должен попасть в чат' }) });
     p.store.pending.push(update(555, '/wake', 3100));
@@ -1616,6 +1619,236 @@ await test('ответ на приглашение — вопрос, а не к�
   const r = await p.bot.pollOnce({ timeout: 0 });
   assert.equal(r.handled, 0, 'облачный бот не должен выполнять /today вместо ответа на вопрос');
   assert.equal(p.store.sent.length, 0);
+});
+
+// ── карточка «Компьютер»: /pc и кнопки в Telegram ──────────────────────────────
+const PC_OWNER = 5777205844;
+const PC_GROUP = -1005688913268;
+function pcCallbackUpdate({ from = PC_OWNER, chatId = PC_GROUP, type = 'supergroup', data = 'pc:show', callbackId = 'pc-cb' } = {}) {
+  seq += 1;
+  const id = 1000 + seq;
+  return {
+    update_id: id,
+    callback_query: {
+      id: callbackId,
+      from: { id: from, is_bot: false, first_name: 'Павел' },
+      message: { message_id: 4242, date: Math.floor(NOW / 1000), chat: { id: chatId, type, title: 'Закупки кострома' }, text: 'Компьютер' },
+      data,
+    },
+  };
+}
+const pcViews = {
+  online: { status: 'online', online: true, configured: true, lastSeenAt: new Date(NOW).toISOString(), lastWakeAt: null },
+  offline: { status: 'offline', online: false, configured: true, lastSeenAt: new Date(NOW - 120000).toISOString(), lastWakeAt: null },
+  waking: { status: 'waking', online: false, configured: true, lastSeenAt: new Date(NOW - 120000).toISOString(), lastWakeAt: new Date(NOW).toISOString() },
+  shutting_down: { status: 'shutting_down', online: true, configured: true, lastSeenAt: new Date(NOW).toISOString(), lastWakeAt: null },
+  unknown: { status: 'unknown', online: false, configured: true, lastSeenAt: null, lastWakeAt: null },
+  notConfigured: { status: 'offline', online: false, configured: false, lastSeenAt: null, lastWakeAt: null },
+};
+const buttonRows = msg => (msg && msg.replyMarkup && Array.isArray(msg.replyMarkup.inline_keyboard)) ? msg.replyMarkup.inline_keyboard : [];
+
+await test('/pc и точные фразы распознаются; /wake и /shutdown не перехвачены', () => {
+  assert.equal(parseCommand('/pc').name, 'pc');
+  assert.equal(parseCommand('/pc@kostroma_zakupki_bot').name, 'pc');
+  assert.equal(parseCommand('мой компьютер').name, 'pc');
+  assert.equal(parseCommand('Состояние компьютера').name, 'pc');
+  assert.equal(parseCommand('статус компьютера').name, 'pc');
+  assert.equal(parseCommand('включи компьютер').name, 'wake', 'фраза включения по-прежнему будит ПК');
+  assert.equal(parseCommand('выключи компьютер').name, 'shutdown');
+  assert.equal(parseCommand('просто сообщение про компьютер'), null, 'обычная переписка не команда');
+  assert.equal(BOT_MENU.some(c => c.command === 'pc' && c.description.length >= 8), true);
+  assert.equal(parsePcCallbackData('pc:show'), 'show');
+  assert.equal(parsePcCallbackData('pc:wake'), 'wake');
+  assert.equal(parsePcCallbackData('pc:off'), 'shutdown');
+  assert.equal(parsePcCallbackData('pc:evil'), null);
+  assert.equal(parsePcCallbackData(null), null);
+});
+
+await test('/pc присылает карточку «Компьютер включён» с кнопкой выключить в чат закупок', async () => {
+  const p = await readyPoller({ targetId: PC_GROUP, getOwnerIds: () => [PC_OWNER], getPcStatus: () => pcViews.online });
+  p.store.sent.length = 0;
+  p.store.pending.push(update(PC_GROUP, '/pc', 6001, { from: { id: PC_OWNER, is_bot: false, first_name: 'Павел' }, chat: { id: PC_GROUP, type: 'supergroup', title: 'Закупки кострома' } }));
+  await p.bot.pollOnce({ timeout: 0 });
+  assert.equal(p.store.sent.length, 1);
+  const m = p.store.sent[0];
+  assert.equal(m.chatId, PC_GROUP);
+  assert.match(m.text, /🟢 <b>Компьютер включён<\/b>/);
+  assert.match(m.text, /DSH на связи/);
+  assert.match(m.text, /Обновлено в \d\d:\d\d МСК/);
+  assert.deepEqual(buttonRows(m), [[{ text: '⏻ Выключить компьютер', callback_data: 'pc:off' }]]);
+  assert.equal(validateTelegramHtml(m.text).ok, true);
+  assert.equal(p.bot.status().stats.pc, 1);
+});
+
+await test('/pc при офлайне показывает красную карточку с кнопкой «Включить компьютер»', async () => {
+  const p = await readyPoller({ targetId: 555, getPcStatus: () => pcViews.offline });
+  p.store.sent.length = 0;
+  p.store.pending.push(update(555, '/pc', 6002));
+  await p.bot.pollOnce({ timeout: 0 });
+  const m = p.store.sent[0];
+  assert.match(m.text, /🔴 <b>Компьютер выключен<\/b>/);
+  assert.deepEqual(buttonRows(m), [[{ text: '▶️ Включить компьютер', callback_data: 'pc:wake' }]]);
+  assert.equal(validateTelegramHtml(m.text).ok, true);
+});
+
+await test('/pc в личке владельца, когда бот привязан к группе, показывает карточку; постороннему — ничего', async () => {
+  const allow = msg => msg.from && msg.from.id === PC_OWNER && msg.chat && msg.chat.id === PC_OWNER && msg.chat.type === 'private';
+  const p = await readyPoller({ targetId: PC_GROUP, getOwnerIds: () => [PC_OWNER], getPcStatus: () => pcViews.offline, isPrivateWakeOwner: allow });
+  p.store.sent.length = 0;
+  p.store.pending.push(update(PC_OWNER, '/pc', 6003, { from: { id: PC_OWNER, is_bot: false, first_name: 'Павел' } }));
+  p.store.pending.push(update(999, '/pc', 6004, { from: { id: 999, is_bot: false, first_name: 'Чужой' } }));
+  await p.bot.pollOnce({ timeout: 0 });
+  assert.equal(p.store.sent.length, 1, 'ответ только владельцу');
+  assert.equal(p.store.sent[0].chatId, PC_OWNER);
+  assert.match(p.store.sent[0].text, /Компьютер выключен/);
+  assert.equal(buttonRows(p.store.sent[0])[0][0].callback_data, 'pc:wake');
+  assert.equal(p.bot.status().stats.foreign, 1);
+});
+
+await test('/list, /today, /week и /region показывают кнопку «🖥 Компьютер» под списком закупок', async () => {
+  const p = await readyPoller({ targetId: 555, getPcStatus: () => pcViews.offline });
+  let cmdId = 6100;
+  for (const cmd of ['/list', '/today', '/week', '/region']) {
+    p.store.sent.length = 0;
+    p.store.pending.push(update(555, cmd, ++cmdId));
+    await p.bot.pollOnce({ timeout: 0 });
+    const last = p.store.sent[p.store.sent.length - 1];
+    const rows = buttonRows(last);
+    assert.deepEqual(rows[rows.length - 1], [{ text: '🖥 Компьютер', callback_data: 'pc:show' }], 'у ' + cmd + ' должна быть кнопка компьютера');
+    assert.ok(rows.some(row => row.some(b => String(b.callback_data || '').startsWith('reg:'))), 'кнопки областей остались');
+  }
+  // Без getPcStatus (старые тесты / локальный запуск без настройки) клавиатура прежняя.
+  const plain = await readyPoller({ targetId: 555 });
+  plain.store.sent.length = 0;
+  plain.store.pending.push(update(555, '/list', 6190));
+  await plain.bot.pollOnce({ timeout: 0 });
+  assert.equal(buttonRows(plain.store.sent[plain.store.sent.length - 1]).some(row => row.some(b => b.callback_data === 'pc:show')), false);
+});
+
+await test('кнопка «🖥 Компьютер» под списком (pc:show): свежая карточка в тот же чат, может нажать любой участник', async () => {
+  const p = await readyPoller({ targetId: PC_GROUP, getOwnerIds: () => [PC_OWNER], getPcStatus: () => pcViews.offline });
+  p.store.pending.push(pcCallbackUpdate({ from: 999, chatId: PC_GROUP, data: 'pc:show', callbackId: 'pcshow1' }));
+  const r = await p.bot.pollOnce({ timeout: 0 });
+  assert.equal(r.handled, 1);
+  assert.equal(p.store.sent.length, 1);
+  assert.equal(p.store.sent[0].chatId, PC_GROUP);
+  assert.match(p.store.sent[0].text, /Компьютер выключен/);
+  assert.equal(buttonRows(p.store.sent[0])[0][0].callback_data, 'pc:wake');
+  assert.match(p.store.answers[0].text, /Показываю состояние компьютера/);
+  assert.equal(p.bot.status().stats.pc, 1);
+});
+
+await test('кнопка «Включить компьютер» в группе: владелец будит ПК, посторонний получает отказ', async () => {
+  const p = await readyPoller({ targetId: PC_GROUP, getOwnerIds: () => [PC_OWNER], getPcStatus: () => pcViews.offline, wake: async () => ({ ok: true }) });
+  p.store.pending.push(pcCallbackUpdate({ from: 999, chatId: PC_GROUP, data: 'pc:wake', callbackId: 'pcwake-denied' }));
+  await p.bot.pollOnce({ timeout: 0 });
+  assert.equal(p.calls.wake, 0, 'посторонний не должен будить ПК');
+  assert.equal(p.store.sent.length, 0);
+  assert.equal(p.store.answers.length, 1);
+  assert.match(p.store.answers[0].text, /только владелец бота/);
+  assert.equal(p.bot.status().stats.wake, 0);
+
+  p.store.answers.length = 0;
+  p.store.pending.push(pcCallbackUpdate({ from: PC_OWNER, chatId: PC_GROUP, data: 'pc:wake', callbackId: 'pcwake-owner' }));
+  await p.bot.pollOnce({ timeout: 0 });
+  assert.equal(p.calls.wake, 1);
+  assert.match(p.store.answers[0].text, /Бужу компьютер/);
+  assert.equal(p.store.answers[0].callbackQueryId, 'pcwake-owner');
+  assert.equal(p.store.sent.length, 0, 'успешное пробуждение не засоряет чат: статус обновится в закреплённой карточке');
+  assert.equal(p.bot.status().stats.wake, 1);
+});
+
+await test('кнопка «Включить компьютер»: уже включён или уже пробуждается — роутер не вызывается', async () => {
+  const online = await readyPoller({ targetId: PC_GROUP, getOwnerIds: () => [PC_OWNER], getPcStatus: () => pcViews.online, wake: async () => ({ ok: true }) });
+  online.store.pending.push(pcCallbackUpdate({ from: PC_OWNER, data: 'pc:wake', callbackId: 'pcw-on' }));
+  await online.bot.pollOnce({ timeout: 0 });
+  assert.equal(online.calls.wake, 0);
+  assert.match(online.store.answers[0].text, /уже включён/);
+
+  const waking = await readyPoller({ targetId: PC_GROUP, getOwnerIds: () => [PC_OWNER], getPcStatus: () => pcViews.waking, wake: async () => ({ ok: true }) });
+  waking.store.pending.push(pcCallbackUpdate({ from: PC_OWNER, data: 'pc:wake', callbackId: 'pcw-waking' }));
+  await waking.bot.pollOnce({ timeout: 0 });
+  assert.equal(waking.calls.wake, 0);
+  assert.match(waking.store.answers[0].text, /уже пробуждается/);
+});
+
+await test('ошибка роутера при нажатии кнопки: всплывающая подсказка и понятное сообщение без секретов', async () => {
+  const p = await readyPoller({ targetId: PC_GROUP, getOwnerIds: () => [PC_OWNER], getPcStatus: () => pcViews.offline, wake: async () => ({ ok: false, code: 'auth_failed', error: 'секрет' }) });
+  p.store.pending.push(pcCallbackUpdate({ from: PC_OWNER, data: 'pc:wake', callbackId: 'pcw-err' }));
+  await p.bot.pollOnce({ timeout: 0 });
+  assert.match(p.store.answers[0].text, /Бужу компьютер/);
+  assert.equal(p.store.sent.length, 1);
+  assert.match(p.store.sent[0].text, /Не удалось разбудить компьютер/);
+  assert.match(p.store.sent[0].text, /логин или пароль/);
+  assert.equal(p.store.sent[0].text.includes('секрет'), false);
+  assert.equal(validateTelegramHtml(p.store.sent[0].text).ok, true);
+});
+
+await test('кнопка «Выключить компьютер» (pc:off): владелец выключает ПК, посторонний — отказ', async () => {
+  const p = await readyPoller({ targetId: PC_GROUP, getOwnerIds: () => [PC_OWNER], getPcStatus: () => pcViews.online, shutdown: async () => ({ ok: true }) });
+  p.store.pending.push(pcCallbackUpdate({ from: 999, chatId: PC_GROUP, data: 'pc:off', callbackId: 'pcoff-denied' }));
+  await p.bot.pollOnce({ timeout: 0 });
+  assert.equal(p.calls.shutdown, 0);
+  assert.match(p.store.answers[0].text, /только владелец бота/);
+  assert.equal(p.store.sent.length, 0);
+
+  p.store.answers.length = 0;
+  p.store.pending.push(pcCallbackUpdate({ from: PC_OWNER, chatId: PC_GROUP, data: 'pc:off', callbackId: 'pcoff-owner' }));
+  await p.bot.pollOnce({ timeout: 0 });
+  assert.equal(p.calls.shutdown, 1);
+  assert.match(p.store.answers[0].text, /Выключаю компьютер/);
+  assert.equal(p.store.sent.length, 0, 'успешное выключение не спамит: карточка станет красной «Выключаю…»');
+  assert.equal(p.bot.status().stats.shutdown, 1);
+
+  const q = await readyPoller({ targetId: PC_GROUP, getOwnerIds: () => [PC_OWNER], getPcStatus: () => pcViews.offline, shutdown: async () => ({ ok: false, code: 'offline' }) });
+  q.store.pending.push(pcCallbackUpdate({ from: PC_OWNER, chatId: PC_GROUP, data: 'pc:off', callbackId: 'pcoff-fail' }));
+  await q.bot.pollOnce({ timeout: 0 });
+  assert.match(q.store.answers[0].text, /Не удалось выключить компьютер/);
+  assert.equal(q.store.sent.length, 1);
+  assert.match(q.store.sent[0].text, /уже выключен или DSH/);
+  assert.equal(validateTelegramHtml(q.store.sent[0].text).ok, true);
+});
+
+await test('кнопки карточки работают в личке владельца, когда бот привязан к группе; чужая личка — отказ', async () => {
+  const p = await readyPoller({ targetId: PC_GROUP, getOwnerIds: () => [PC_OWNER], getPcStatus: () => pcViews.online, shutdown: async () => ({ ok: true }), wake: async () => ({ ok: true }) });
+  p.store.pending.push(pcCallbackUpdate({ from: PC_OWNER, chatId: PC_OWNER, type: 'private', data: 'pc:off', callbackId: 'pcdm-off' }));
+  await p.bot.pollOnce({ timeout: 0 });
+  assert.equal(p.calls.shutdown, 1, 'в личке владельца кнопка выключает ПК');
+  assert.match(p.store.answers[0].text, /Выключаю компьютер/);
+
+  p.store.answers.length = 0;
+  p.store.pending.push(pcCallbackUpdate({ from: 999, chatId: 999, type: 'private', data: 'pc:wake', callbackId: 'pcdm-stranger' }));
+  await p.bot.pollOnce({ timeout: 0 });
+  assert.equal(p.calls.wake, 0);
+  assert.match(p.store.answers[0].text, /Это личный бот/);
+  assert.equal(p.bot.status().stats.foreign, 1);
+});
+
+await test('/wake при уже включённом или уже пробуждающемся ПК честно говорит об этом', async () => {
+  const on = await readyPoller({ wake: async () => ({ ok: true, alreadyOnline: true }) });
+  on.store.pending.push(update(555, '/wake', 6201));
+  await on.bot.pollOnce({ timeout: 0 });
+  assert.match(on.store.sent[0].text, /Компьютер уже включён/);
+  assert.match(on.store.sent[0].text, /будить не нужно/);
+  assert.equal(validateTelegramHtml(on.store.sent[0].text).ok, true);
+  const waking = await readyPoller({ wake: async () => ({ ok: true, alreadyWaking: true }) });
+  waking.store.pending.push(update(555, '/wake', 6202));
+  await waking.bot.pollOnce({ timeout: 0 });
+  assert.match(waking.store.sent[0].text, /Компьютер уже пробуждается/);
+  assert.match(waking.store.sent[0].text, /повторно роутер не дёргаю/);
+  assert.equal(validateTelegramHtml(waking.store.sent[0].text).ok, true);
+});
+
+await test('/pc без данных о состоянии и справка: карточка «состояние неизвестно», /pc в подсказках', async () => {
+  const p = await readyPoller({});
+  p.store.sent.length = 0;
+  p.store.pending.push(update(555, '/pc', 6301));
+  await p.bot.pollOnce({ timeout: 0 });
+  assert.match(p.store.sent[0].text, /состояние неизвестно/);
+  assert.deepEqual(buttonRows(p.store.sent[0]), [], 'без настроенного состояния кнопок нет');
+  assert.equal(validateTelegramHtml(p.store.sent[0].text).ok, true);
+  assert.match(buildHelpMessage({}).text, /\/pc/);
+  assert.match(buildUnknownCommandMessage().text, /\/pc/);
 });
 
 // ── итог ──────────────────────────────────────────────────────────────────────

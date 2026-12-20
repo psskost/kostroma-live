@@ -159,11 +159,18 @@ function relayOwnerIds() {
 }
 
 // Онлайн-статус домашнего DSH. Облако видит его по активности шлюза через
-// релей, держит закреплённое сообщение-статус вверху личного чата и очередь
-// одноразовых команд выключения для локального агента на ПК.
+// релей, держит закреплённую карточку «Компьютер» вверху чата закупок и лички
+// владельца и очередь одноразовых команд выключения для локального агента на ПК.
 const presence = new Presence({
   getClient: () => alerts.client,
   getOwnerIds: relayOwnerIds,
+  // Чат «Закупки кострома», куда приходят уведомления: там тоже закреплена
+  // карточка «Компьютер» с кнопками «Включить» / «Выключить».
+  getTargetChatId: () => Number(alerts.config && alerts.config.target && alerts.config.target.id) || 0,
+  // Кнопка «Включить компьютер» показывается, только если роутер настроен.
+  getWakeConfigured: () => {
+    try { return !!(wakeService.status && wakeService.status().configured); } catch { return false; }
+  },
   load: () => loadJson('presence.json', null),
   save: value => saveJson('presence.json', value),
   log,
@@ -221,12 +228,13 @@ const commands = new BotCommands({
   setKeyword: kw => applyKeyword(kw),
   setTopics: () => applyTopics(),
   setEnabled: enabled => alerts.setEnabled(enabled),
-  wake: async () => {
-    const result = await wakeService.wake();
-    // Сообщаем владельцу в закреплённом статусе, что ПК пробуждается.
-    if (result && result.ok) { try { presence.noteWake(); } catch { /* статус не критичен для /wake */ } }
-    return result;
-  },
+  // /wake и кнопка «Включить компьютер» используют одну и ту же защиту, что
+  // пиктограмма на странице: если ПК уже на связи или уже пробуждается, роутер
+  // не вызывается. После успешной отправки presence.noteWake() сам переводит
+  // закреплённую карточку в жёлтое «Пробуждаю…».
+  wake: async () => pcControl.wake(),
+  // Свежее состояние ПК для карточки «Компьютер» (/pc и кнопка под списками).
+  getPcStatus: () => pcControl.status(),
   // /shutdown: одноразовая команда локальному агенту на ПК.
   shutdown: () => presence.requestShutdown(),
   // Кнопка «Задать вопрос по закупке» под уведомлением: приглашение пишем

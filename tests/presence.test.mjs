@@ -1,7 +1,7 @@
 // Проверки онлайн-статуса DSH и очереди выключения (Presence). Без сети:
 // Telegram-клиент подменяется заглушкой, время — управляемое.
 import assert from 'node:assert/strict';
-import { Presence, buildPresenceText, buildOnlineNotice, moscowHm, OFFLINE_AFTER_MS, WAKE_TIMEOUT_MS, POWER_TTL_MS } from '../lib/presence.mjs';
+import { Presence, buildPresenceText, buildPresenceMessage, buildOnlineNotice, PC_CALLBACK, CARD_VERSION, moscowHm, OFFLINE_AFTER_MS, WAKE_TIMEOUT_MS, POWER_TTL_MS } from '../lib/presence.mjs';
 
 let passed = 0;
 let failed = 0;
@@ -31,13 +31,15 @@ function fakeClient() {
     },
   };
 }
-function make({ client = fakeClient(), owners = [OWNER], offlineAfterMs = 1000, wakeTimeoutMs = 5000, powerTtlMs = 500, saved = null } = {}) {
+function make({ client = fakeClient(), owners = [OWNER], targetId = 0, wakeConfigured = null, offlineAfterMs = 1000, wakeTimeoutMs = 5000, powerTtlMs = 500, saved = null } = {}) {
   let now = 10_000_000;
   const logs = [];
   let stored = saved;
   const presence = new Presence({
     getClient: () => client,
     getOwnerIds: () => owners,
+    getTargetChatId: () => targetId,
+    getWakeConfigured: wakeConfigured == null ? null : () => wakeConfigured,
     load: () => stored,
     save: v => { stored = JSON.parse(JSON.stringify(v)); },
     log: s => logs.push(s),
@@ -264,6 +266,147 @@ await test('если сообщение удалили, закреп созда�
   assert.equal(t.presence.state.status, 'offline');
   assert.equal(t.client.calls.filter(c => c.method === 'sendMessage').length, 1);
   assert.equal(t.client.calls.filter(c => c.method === 'pinChatMessage').length, 1);
+});
+
+// ── карточка «Компьютер» в чате закупок и личке владельца ─────────────────────
+const GROUP = -1005688913268;
+const cardSends = (client, chatId) => client.calls.filter(c => c.method === 'sendMessage' && c.params.chat_id === chatId && c.params.disable_notification === true);
+const editsTo = (client, chatId) => client.calls.filter(c => c.method === 'editMessageText' && c.params.chat_id === chatId);
+
+await test('карточка «Компьютер» закрепляется и в чате закупок, и в личке: зелёная с кнопкой выключить', async () => {
+  const t = make({ targetId: GROUP });
+  t.presence.noteActivity();
+  await t.presence.tick();
+  const pins = t.client.calls.filter(c => c.method === 'pinChatMessage');
+  assert.deepEqual(pins.map(c => c.params.chat_id).sort(), [GROUP, OWNER].sort(), 'закреп в обоих чатах');
+  const groupCard = cardSends(t.client, GROUP)[0];
+  const ownerCard = cardSends(t.client, OWNER)[0];
+  assert.ok(groupCard && ownerCard, 'карточка отправлена в оба чата');
+  assert.match(groupCard.params.text, /🟢 <b>Компьютер включён<\/b>/);
+  assert.match(groupCard.params.text, /DSH на связи/);
+  const expected = { inline_keyboard: [[{ text: '⏻ Выключить компьютер', callback_data: 'pc:off' }]] };
+  assert.deepEqual(groupCard.params.reply_markup, expected);
+  assert.deepEqual(ownerCard.params.reply_markup, expected);
+  // Уведомление «DSH на связи — компьютер загрузился» приходит только в личку.
+  const notices = t.client.calls.filter(c => c.method === 'sendMessage' && c.params.disable_notification !== true);
+  assert.deepEqual(notices.map(c => c.params.chat_id), [OWNER]);
+  assert.equal(t.presence.status().targetPinned, true);
+  assert.ok(t.stored.owners[String(GROUP)] && t.stored.owners[String(GROUP)].pinned, 'отрицательный id группы сохраняется');
+});
+
+await test('офлайн: красная карточка с кнопкой «Включить компьютер» в обоих чатах', async () => {
+  const t = make({ targetId: GROUP });
+  t.presence.noteActivity();
+  await t.presence.tick();
+  t.client.calls.length = 0;
+  t.advance(1001);
+  await t.presence.tick();
+  assert.equal(t.presence.state.status, 'offline');
+  for (const chatId of [GROUP, OWNER]) {
+    const edit = editsTo(t.client, chatId).pop();
+    assert.ok(edit, 'карточка обновлена в чате ' + chatId);
+    assert.match(edit.params.text, /🔴 <b>Компьютер выключен<\/b>/);
+    assert.match(edit.params.text, /DSH офлайн/);
+    assert.deepEqual(edit.params.reply_markup, { inline_keyboard: [[{ text: '▶️ Включить компьютер', callback_data: 'pc:wake' }]] });
+  }
+  assert.equal(t.client.calls.filter(c => c.method === 'sendMessage').length, 0, 'об офлайне отдельное сообщение не шлём');
+});
+
+await test('пробуждение и выключение меняют текст и кнопки в обоих чатах, затем снова зелёная', async () => {
+  const t = make({ targetId: GROUP });
+  t.presence.noteActivity();
+  await t.presence.tick();
+  t.advance(1001);
+  await t.presence.tick(); // offline
+  t.client.calls.length = 0;
+  t.presence.noteWake();
+  await settle();
+  assert.equal(t.presence.state.status, 'waking');
+  for (const chatId of [GROUP, OWNER]) {
+    const edit = editsTo(t.client, chatId).pop();
+    assert.match(edit.params.text, /🟡 <b>Пробуждаю компьютер…<\/b>/);
+    assert.deepEqual(edit.params.reply_markup, { inline_keyboard: [] }, 'пока грузится, кнопки нет');
+  }
+  t.client.calls.length = 0;
+  t.advance(25_000);
+  t.presence.noteActivity();
+  await t.presence.tick(); // online
+  for (const chatId of [GROUP, OWNER]) {
+    const edit = editsTo(t.client, chatId).pop();
+    assert.match(edit.params.text, /🟢 <b>Компьютер включён<\/b>/);
+    assert.equal(edit.params.reply_markup.inline_keyboard[0][0].callback_data, PC_CALLBACK.off);
+  }
+  t.client.calls.length = 0;
+  assert.deepEqual(t.presence.requestShutdown(), { ok: true });
+  await settle();
+  assert.equal(t.presence.state.status, 'shutting_down');
+  for (const chatId of [GROUP, OWNER]) {
+    const edit = editsTo(t.client, chatId).pop();
+    assert.match(edit.params.text, /🔴 <b>Выключаю компьютер…<\/b>/);
+    assert.deepEqual(edit.params.reply_markup, { inline_keyboard: [] });
+  }
+  // Команду забрал локальный агент, ПК выключился: через 90+ секунд — offline с кнопкой включения.
+  t.presence.takePower();
+  t.advance(OFFLINE_AFTER_MS + 1);
+  await t.presence.tick();
+  assert.equal(t.presence.state.status, 'offline');
+  assert.equal(editsTo(t.client, GROUP).pop().params.reply_markup.inline_keyboard[0][0].callback_data, PC_CALLBACK.wake);
+});
+
+await test('если пробуждение не настроено, офлайн-карточка без кнопки и честно об этом пишет', async () => {
+  const t = make({ targetId: GROUP, wakeConfigured: false });
+  await t.presence.tick(); // старт без активности → offline
+  assert.equal(t.presence.state.status, 'offline');
+  const card = cardSends(t.client, GROUP)[0];
+  assert.match(card.params.text, /Пробуждение пока не настроено на сервере/);
+  assert.deepEqual(card.params.reply_markup, { inline_keyboard: [] });
+  assert.doesNotMatch(card.params.text, /отправьте \/wake/);
+});
+
+await test('чат закупок совпадает с личкой владельца — второй закреп не создаётся', async () => {
+  const t = make({ targetId: OWNER });
+  t.presence.noteActivity();
+  await t.presence.tick();
+  assert.equal(t.client.calls.filter(c => c.method === 'pinChatMessage').length, 1);
+  assert.equal(cardSends(t.client, OWNER).length, 1);
+  assert.equal(t.presence.targets().length, 1);
+});
+
+await test('закреп в группе переживает перезапуск и не дублируется; старая версия карточки обновляется', async () => {
+  const t = make({ targetId: GROUP });
+  t.presence.noteActivity();
+  await t.presence.tick();
+  const saved = t.stored;
+  assert.ok(saved.owners[String(GROUP)].pinnedMessageId);
+  const again = make({ targetId: GROUP, saved, client: fakeClient() });
+  again.presence.noteActivity();
+  await again.presence.tick();
+  assert.equal(again.client.calls.filter(c => c.method === 'sendMessage' && c.params.disable_notification === true).length, 0, 'карточки не пересоздаются');
+  assert.equal(again.client.calls.filter(c => c.method === 'pinChatMessage').length, 0, 'повторно не закрепляем');
+  // Состояние от прошлой версии кода: статус тот же, но версия карточки старая и кнопок нет.
+  const old = JSON.parse(JSON.stringify(saved));
+  old.cardVersion = 0;
+  const upgraded = make({ targetId: GROUP, saved: old, client: fakeClient() });
+  upgraded.presence.noteActivity();
+  await upgraded.presence.tick();
+  assert.equal(upgraded.client.calls.filter(c => c.method === 'pinChatMessage').length, 0, 'новый закреп не нужен');
+  const edit = editsTo(upgraded.client, GROUP).pop();
+  assert.ok(edit, 'старая карточка перерисована');
+  assert.equal(edit.params.reply_markup.inline_keyboard[0][0].callback_data, PC_CALLBACK.off);
+  assert.equal(upgraded.stored.cardVersion, CARD_VERSION);
+});
+
+await test('готовая карточка: единый HTML, состояние меняет кнопку, лимит длины соблюдён', () => {
+  const online = buildPresenceMessage('online', Date.parse('2026-12-20T06:15:00Z'));
+  assert.match(online.text, /Компьютер включён/);
+  assert.match(online.text, /Обновлено в 09:15 МСК/);
+  assert.equal(online.replyMarkup.inline_keyboard[0][0].callback_data, 'pc:off');
+  const offline = buildPresenceMessage('offline', Date.now());
+  assert.equal(offline.replyMarkup.inline_keyboard[0][0].callback_data, 'pc:wake');
+  assert.deepEqual(buildPresenceMessage('waking', Date.now()).replyMarkup, { inline_keyboard: [] });
+  assert.deepEqual(buildPresenceMessage('shutting_down', Date.now()).replyMarkup, { inline_keyboard: [] });
+  assert.deepEqual(buildPresenceMessage('unknown', Date.now()).replyMarkup, { inline_keyboard: [] });
+  assert.deepEqual(buildPresenceMessage('offline', Date.now(), { configured: false }).replyMarkup, { inline_keyboard: [] });
 });
 
 // ── итог ──────────────────────────────────────────────────────────────────────
