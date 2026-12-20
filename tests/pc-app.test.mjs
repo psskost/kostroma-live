@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import {
   verifyInitData, signInitData, parseInitData, buildDataCheckString, describeInitFailure,
-  pcMenuButton, installPcMenuButtons,
+  pcMenuButton, installPcMenuButtons, pcGroupCommands, installPcGroupMenu,
 } from '../lib/pc-app.mjs';
 
 let passed = 0;
@@ -156,6 +156,39 @@ await test('сбой установки одному владельцу не м�
   assert.deepEqual(calls, [7074094077, 5777205844]);
   assert.ok(logs.some(m => /не установлено/.test(m)));
   assert.ok(logs.some(m => /меню установлено/.test(m)));
+});
+
+await test('меню группы: один пункт pc с описанием «Компьютер»', () => {
+  const cmds = pcGroupCommands();
+  assert.equal(cmds.length, 1);
+  assert.equal(cmds[0].command, 'pc');
+  assert.ok(/Компьютер/.test(cmds[0].description));
+});
+
+await test('установка меню группы: setMyCommands только для этого чата, владельцев не трогает', async () => {
+  const calls = [];
+  const client = { call: async (method, params) => { calls.push({ method, params }); return true; } };
+  const r = await installPcGroupMenu(client, { chatId: -1005688913268 });
+  assert.equal(r.ok, true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].method, 'setMyCommands');
+  assert.deepEqual(calls[0].params.scope, { type: 'chat', chat_id: -1005688913268 });
+  assert.deepEqual(calls[0].params.commands, pcGroupCommands());
+  // Никаких setChatMenuButton с отрицательным chat_id: Bot API их не принимает.
+  assert.ok(calls.every(c => c.method !== 'setChatMenuButton'));
+});
+
+await test('меню группы: без chat_id вызова нет, ошибка Telegram не роняет сервер', async () => {
+  const calls = [];
+  const client = { call: async (method, params) => { calls.push({ method, params }); throw new Error('Bad Request: chat not found'); } };
+  const logs = [];
+  const noChat = await installPcGroupMenu(client, { chatId: 0 });
+  assert.equal(noChat.ok, false);
+  assert.equal(calls.length, 0);
+  const bad = await installPcGroupMenu(client, { chatId: -1005688913268, log: m => logs.push(m) });
+  assert.equal(bad.ok, false);
+  assert.equal(calls.length, 1);
+  assert.ok(logs.some(m => /меню группы не установлено/.test(m)));
 });
 
 if (failed) {
