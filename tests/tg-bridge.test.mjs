@@ -113,7 +113,7 @@ try {
     assert.deepEqual(await getUpdates({ timeout: 0 }), []);
 
     const plain = message('Привет! Посмотри, пожалуйста, курс доллара');
-    assert.equal(relay.shouldBotCommandsHandle(plain), true, 'облачный бот сам решит, что обычный текст не команда');
+    assert.equal(relay.shouldBotCommandsHandle(plain), false, 'разговорный текст — только DSH, облако его не обрабатывает');
     assert.equal(relay.publish([plain]), 1);
     const got = await getUpdates({ offset: 0, timeout: 0 });
     assert.equal(got.length, 1);
@@ -276,7 +276,7 @@ try {
     const res = await bot.pollOnce({ timeout: 0 });
     assert.ok(asked && asked.offset === 1, 'облачный бот по-прежнему сам опрашивает Telegram');
     assert.deepEqual(delivered, [reserved.update_id, plain.update_id, unknown.update_id]);
-    assert.deepEqual(handled, [reserved.update_id, plain.update_id], '/new не должен попасть в облачный обработчик');
+    assert.deepEqual(handled, [reserved.update_id], 'облако берёт только свою команду; обычный вопрос и /new — territory DSH');
     assert.equal(bot.state.offset, unknown.update_id + 1, 'offset облака сдвинут мимо событий DSH');
     const got = await getUpdates({ offset: 0, timeout: 0 });
     assert.deepEqual(got.map(u => u.message.text), ['обычный вопрос помощнику', '/new']);
@@ -310,7 +310,7 @@ try {
     };
     const question = message('Сегодня какие сроки поставки?');
     question.message.reply_to_message = prompt;
-    assert.equal(relay.shouldBotCommandsHandle(question), true, 'облако пропустит событие в DSH и промолчит');
+    assert.equal(relay.shouldBotCommandsHandle(question), false, 'вопрос из приглашения — только DSH, облако его не обрабатывает');
     assert.equal(relay.publish([question]), 1, 'вопрос должен уйти в DSH');
     const got = await getUpdates({ offset: 0, timeout: 0 });
     assert.equal(got.length, 1);
@@ -322,6 +322,53 @@ try {
     const normalReply = message('/list');
     normalReply.message.reply_to_message = { ...prompt, text: 'Новая закупка · Кострома' };
     assert.equal(relay.publish([normalReply]), 0, 'команда в ответ на уведомление остаётся командой');
+  });
+
+  await test('группа закупок: обычные вопросы — DSH, короткие точные команды — облаку', async () => {
+    await drain();
+    // Короткая команда без слэша целиком — по-прежнему облачная.
+    for (const word of ['список', 'статус', 'разбуди компьютер', '/list', '/today@kostroma_zakupki_bot', '/wake']) {
+      const u = message(word);
+      assert.equal(relay.shouldBotCommandsHandle(u), true, 'облако должно обработать ' + JSON.stringify(word));
+      assert.equal(relay.publish([u]), 0, 'DSH не должен получать команду ' + JSON.stringify(word));
+    }
+    assert.deepEqual(await getUpdates({ timeout: 0 }), []);
+    // Вопрос или фраза с продолжением, даже начатая словом-командой, — к DSH.
+    const talk = [
+      'Сегодня какие сроки поставки?',
+      'А по этой закупке кто заказчик?',
+      'список закупок по Ярославлю пришли',
+      'статус по закупке 0171200001926006393',
+      'Привет!',
+    ];
+    for (const text of talk) {
+      const u = message(text);
+      assert.equal(relay.shouldBotCommandsHandle(u), false, 'только DSH: ' + JSON.stringify(text));
+      assert.equal(relay.publish([u]), 1, 'DSH должен получить: ' + JSON.stringify(text));
+    }
+    const got = await getUpdates({ timeout: 0 });
+    assert.deepEqual(got.map(u => u.message.text), talk);
+    await getUpdates({ offset: got[got.length - 1].update_id + 1, timeout: 0 });
+
+    // Ответ (reply) на сообщение ассистента — продолжение разговора с DSH,
+    // даже если это одно слово-команда или фраза начинается с него.
+    const answerMsg = { message_id: 701, date: 1797660000, from: { id: 555000111, is_bot: true, first_name: 'Dsh' }, chat: { id: GROUP, type: 'group' }, text: 'Да, асфальтирование предусмотрено.' };
+    for (const text of ['Сегодня какие сроки поставки?', 'статус', 'спасибо']) {
+      const u = message(text);
+      u.message.reply_to_message = answerMsg;
+      assert.equal(relay.shouldBotCommandsHandle(u), false, 'reply на ответ ассистента — только DSH: ' + JSON.stringify(text));
+      assert.equal(relay.publish([u]), 1);
+    }
+    const replies = await getUpdates({ timeout: 0 });
+    assert.equal(replies.length, 3);
+    assert.ok(replies.every(u => u.message.reply_to_message.message_id === 701));
+    await getUpdates({ offset: replies[replies.length - 1].update_id + 1, timeout: 0 });
+
+    // Явная слэш-команда в reply на сообщение бота остаётся командой закупок.
+    const slash = message('/status');
+    slash.message.reply_to_message = answerMsg;
+    assert.equal(relay.shouldBotCommandsHandle(slash), true);
+    assert.equal(relay.publish([slash]), 0);
   });
 } finally {
   await new Promise(resolve => server.close(resolve));
