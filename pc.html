@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Компьютер</title>
+<!-- SDK нужен в основном для готовой темы и нативного закрытия окна.
+     Если он не загрузился (сеть), страница всё равно работает: initData
+     берётся из #tgWebAppData в адресе, который Telegram добавляет сам. -->
+<script src="https://telegram.org/js/telegram-web-app.js" onerror="this.remove()"></script>
+<style>
+  :root {
+    --bg: var(--tg-theme-secondary-bg-color, #eef1f5);
+    --card: var(--tg-theme-bg-color, #ffffff);
+    --text: var(--tg-theme-text-color, #1b1f24);
+    --hint: var(--tg-theme-hint-color, #7b8794);
+    --accent: var(--tg-theme-button-color, #2f7cf6);
+    --accent-text: var(--tg-theme-button-text-color, #ffffff);
+    --danger: #d94848;
+    --line: rgba(127, 137, 152, .22);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: var(--tg-theme-secondary-bg-color, #0f141b);
+      --card: var(--tg-theme-bg-color, #1b2430);
+      --text: var(--tg-theme-text-color, #e8edf3);
+      --hint: var(--tg-theme-hint-color, #8d9aac);
+      --line: rgba(150, 165, 185, .22);
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; min-height: 100%; }
+  body {
+    background: var(--bg); color: var(--text);
+    font: 16px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+    padding: 16px 14px calc(20px + env(safe-area-inset-bottom));
+    display: flex; justify-content: center;
+  }
+  main { width: 100%; max-width: 460px; }
+  h1 { font-size: 19px; margin: 4px 2px 14px; font-weight: 650; letter-spacing: .1px; }
+  .card {
+    background: var(--card); border: 1px solid var(--line); border-radius: 18px;
+    padding: 20px 18px; box-shadow: 0 1px 2px rgba(0,0,0,.05);
+  }
+  .state { display: flex; align-items: center; gap: 12px; }
+  .dot { font-size: 28px; line-height: 1; flex: none; }
+  .title { font-size: 20px; font-weight: 650; margin: 0; }
+  .note { color: var(--hint); font-size: 14px; margin: 12px 0 0; min-height: 40px; }
+  .meta { color: var(--hint); font-size: 12.5px; margin-top: 10px; }
+  .btn {
+    width: 100%; border: 0; border-radius: 14px; margin-top: 18px;
+    padding: 15px 16px; font-size: 17px; font-weight: 650; color: var(--accent-text);
+    background: var(--accent); cursor: pointer; -webkit-tap-highlight-color: transparent;
+    transition: opacity .15s, transform .05s;
+  }
+  .btn:active { transform: scale(.99); }
+  .btn.danger { background: var(--danger); }
+  .btn[disabled] { opacity: .55; cursor: default; }
+  .btn.hidden { display: none; }
+  .tip { color: var(--hint); font-size: 13px; margin-top: 14px; text-align: center; }
+  .toast {
+    position: fixed; left: 50%; bottom: calc(18px + env(safe-area-inset-bottom));
+    transform: translateX(-50%); max-width: 92vw; text-align: center;
+    background: rgba(24, 30, 38, .92); color: #fff; padding: 10px 14px;
+    border-radius: 12px; font-size: 14px; opacity: 0; pointer-events: none;
+    transition: opacity .2s; z-index: 10;
+  }
+  .toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Компьютер</h1>
+  <section class="card" aria-live="polite">
+    <div class="state">
+      <div class="dot" id="dot">⚪</div>
+      <p class="title" id="title">Проверяю состояние…</p>
+    </div>
+    <p class="note" id="note"></p>
+    <div class="meta" id="meta"></div>
+    <button class="btn hidden" id="act" type="button"></button>
+    <div class="tip" id="tip"></div>
+  </section>
+</main>
+<div class="toast" id="toast" role="status"></div>
+
+<script>
+(function () {
+  'use strict';
+  var tg = (window.Telegram && window.Telegram.WebApp) ? window.Telegram.WebApp : null;
+  if (tg) { try { tg.ready(); tg.expand(); } catch (e) {} }
+
+  // Telegram кладёт данные Mini App в hash адреса: #tgWebAppData=...
+  function initDataFromLocation() {
+    try {
+      var h = new URLSearchParams(location.hash.replace(/^#/, ''));
+      return h.get('tgWebAppData') || '';
+    } catch (e) { return ''; }
+  }
+  var initData = (tg && tg.initData) ? tg.initData : initDataFromLocation();
+  var inTelegram = !!initData;
+
+  var els = {
+    dot: document.getElementById('dot'),
+    title: document.getElementById('title'),
+    note: document.getElementById('note'),
+    meta: document.getElementById('meta'),
+    act: document.getElementById('act'),
+    tip: document.getElementById('tip'),
+    toast: document.getElementById('toast')
+  };
+
+  var VIEWS = {
+    online: {
+      dot: '🟢', title: 'Компьютер включён',
+      note: 'DSH на связи — компьютер загружен, можно пользоваться.',
+      label: '⏻ Выключить компьютер', action: 'off', kind: 'danger'
+    },
+    offline: {
+      dot: '🔴', title: 'Компьютер выключен',
+      note: 'Нажмите «Включить компьютер» — роутер отправит сигнал пробуждения.',
+      label: '▶️ Включить компьютер', action: 'wake', kind: ''
+    },
+    waking: {
+      dot: '🟡', title: 'Пробуждаю компьютер…',
+      note: 'Роутер уже отправил сигнал. Загрузка Windows и запуск DSH обычно занимают 1–2 минуты. Статус обновится сам.',
+      label: '🔄 Разбудить ещё раз', action: 'wake', kind: ''
+    },
+    shutting_down: {
+      dot: '🔴', title: 'Выключаю компьютер…',
+      note: 'Команда выключения уже передана на ПК. Через некоторое время статус станет «выключен».',
+      label: '', action: '', kind: ''
+    },
+    unknown: {
+      dot: '⚪', title: 'Статус уточняется…', note: '',
+      label: '', action: '', kind: ''
+    }
+  };
+
+  var current = null;   // последний ответ /api/pc/status
+  var busy = false;
+  var lastAction = '';
+
+  function fmtTime(iso) {
+    try {
+      var d = new Date(iso);
+      if (isNaN(d.getTime())) return '';
+      return d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+    } catch (e) { return ''; }
+  }
+
+  var toastTimer = 0;
+  function toast(text) {
+    if (!text) return;
+    els.toast.textContent = text;
+    els.toast.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { els.toast.classList.remove('show'); }, 3200);
+  }
+
+  function render() {
+    var st = (current && current.status) || 'unknown';
+    var v = VIEWS[st] || VIEWS.unknown;
+    els.dot.textContent = v.dot;
+    els.title.textContent = v.title;
+    els.note.textContent = v.note;
+    var t = current && fmtTime(current.updatedAt);
+    els.meta.textContent = t ? 'Обновлено в ' + t + ' МСК' : '';
+
+    var canPress = !!v.action && current && current.configured !== false;
+    if (current && current.configured === false && st === 'offline') {
+      els.note.textContent = 'Пробуждение не настроено: сервер не знает адрес роутера.';
+    }
+    if (canPress) {
+      els.act.textContent = v.action === 'off' ? v.label : v.label;
+      els.act.className = 'btn' + (v.kind ? ' ' + v.kind : '');
+      els.act.disabled = busy || !inTelegram;
+    } else {
+      els.act.className = 'btn hidden';
+    }
+    if (!inTelegram) {
+      els.tip.textContent = 'Управление работает только из Telegram: откройте «Компьютер» кнопкой внизу слева в чате с ботом.';
+      if (canPress) els.act.disabled = true;
+    } else if (!canPress) {
+      els.tip.textContent = 'Кнопка появится, когда статус станет известен.';
+    } else {
+      els.tip.textContent = '';
+    }
+  }
+
+  function refresh() {
+    return fetch('/api/pc/status?_=' + Date.now(), { cache: 'no-store', credentials: 'omit' })
+      .then(function (r) { return r.json(); })
+      .then(function (j) { if (j && typeof j.status === 'string') { current = j; render(); } })
+      .catch(function () { /* сеть мигнула — попробуем в следующий раз */ });
+  }
+
+  function act() {
+    if (busy) return;
+    var st = (current && current.status) || 'unknown';
+    var v = VIEWS[st];
+    if (!v || !v.action) return;
+    if (!inTelegram) { toast('Откройте приложение кнопкой «Компьютер» в Telegram'); return; }
+    busy = true; render();
+    lastAction = v.action;
+    fetch('/api/pc/action', {
+      method: 'POST', credentials: 'omit',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: v.action, initData: initData })
+    })
+      .then(function (r) { return r.json().catch(function () { return { ok: false }; }).then(function (j) { return { http: r.status, j: j }; }); })
+      .then(function (res) {
+        var j = res.j || {};
+        if (j.status) { current = Object.assign({}, current || {}, j); }
+        if (lastAction === 'wake') {
+          toast(j.ok ? (j.alreadyOnline ? 'Компьютер уже включён' : 'Сигнал пробуждения отправлен') : ('Не удалось разбудить: ' + (j.error || 'ошибка')));
+        } else {
+          toast(j.ok ? 'Команда выключения передана на ПК' : ('Не удалось выключить: ' + (j.error || 'ошибка')));
+        }
+      })
+      .catch(function () { toast('Нет связи с сервером. Попробуйте ещё раз.'); })
+      .then(function () { busy = false; render(); return refresh(); });
+  }
+
+  els.act.addEventListener('click', act);
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) refresh(); });
+
+  render();
+  refresh();
+  setInterval(function () { if (!document.hidden && !busy) refresh(); }, 2000);
+})();
+</script>
+</body>
+</html>

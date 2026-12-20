@@ -18,6 +18,7 @@ import { createWakeService } from './lib/wake.mjs';
 import { createTelegramRelay } from './lib/tg-relay.mjs';
 import { Presence } from './lib/presence.mjs';
 import { createPcControl, wakeErrorMessage } from './lib/pc-control.mjs';
+import { PC_APP_PATH, verifyInitData, describeInitFailure } from './lib/pc-app.mjs';
 import {
   SCHEDULE_STATE_FILE, SCHEDULE_SUMMARY, WINDOW_START, WINDOW_END,
   loadScheduleState, planNextRun, applyScheduleSuccess, applyScheduleFailure,
@@ -518,6 +519,18 @@ async function handler(req, res) {
     }
   }
 
+  // Мини-приложение «Компьютер» — открывается кнопкой внизу слева в чате с
+  // ботом (menu button Telegram). Страница сама опрашивает /api/pc/status,
+  // а действия шлёт на /api/pc/action с подписью Telegram WebApp initData.
+  if (req.method === 'GET' && pathname === PC_APP_PATH) {
+    try {
+      const html = readFileSync(path.join(ROOT, 'pc.html'), 'utf8');
+      return send(res, 200, html, { 'Content-Type': 'text/html; charset=utf-8' });
+    } catch (e) {
+      return send(res, 500, 'pc.html не найден: ' + e.message, { 'Content-Type': 'text/plain; charset=utf-8' });
+    }
+  }
+
   if (req.method === 'GET' && pathname === '/api/data') {
     return send(res, 200, JSON.stringify(view()), { 'Content-Type': 'application/json; charset=utf-8' });
   }
@@ -608,6 +621,48 @@ async function handler(req, res) {
     const code = (result && result.code) || 'unavailable';
     if (code !== 'too_often') log('Пиктограмма ПК: пробуждение не выполнено (' + code + ').');
     return json(res, code === 'too_often' ? 429 : code === 'not_configured' ? 503 : 502, { ok: false, ...current, code, error: wakeErrorMessage(code) });
+  }
+
+  // Действия из мини-приложения «Компьютер». Подпись Telegram WebApp initData
+  // подтверждает, что окно открыто в Telegram владельцем (список владельцев —
+  // тот же, что у релея); без неё не сработает даже запрос с той же страницы.
+  if (pathname === '/api/pc/action') {
+    if (req.method !== 'POST') return json(res, 405, { ok: false, error: 'метод не поддерживается' });
+    let body;
+    try { body = await readJson(req, 32768); }
+    catch { return json(res, 400, { ok: false, error: 'некорректный JSON в запросе' }); }
+    const token = (alerts.config && alerts.config.token) || '';
+    const verified = verifyInitData(body && body.initData, token, { allowedUserIds: relayOwnerIds() });
+    if (!verified.ok) {
+      log('Приложение «Компьютер»: запрос отклонён — ' + describeInitFailure(verified.reason) + '.');
+      return json(res, verified.reason === 'forbidden' ? 403 : 401, { ok: false, error: 'Действие доступно только владельцу из Telegram.' });
+    }
+    const action = String((body && body.action) || '');
+    if (action === 'wake') {
+      let result;
+      try { result = await pcControl.wake(); }
+      catch (e) {
+        log('Приложение «Компьютер»: пробуждение — неожиданная ошибка — ' + String((e && e.message) || e).slice(0, 160));
+        result = { ok: false, code: 'unavailable' };
+      }
+      const current = pcControl.status();
+      if (result && result.ok) {
+        if (!result.alreadyOnline && !result.alreadyWaking) log('Приложение «Компьютер»: роутер подтвердил отправку сигнала пробуждения.');
+        return json(res, 200, { ok: true, ...current, alreadyOnline: !!result.alreadyOnline, alreadyWaking: !!result.alreadyWaking });
+      }
+      const code = (result && result.code) || 'unavailable';
+      return json(res, code === 'too_often' ? 429 : code === 'not_configured' ? 503 : 502, { ok: false, ...current, code, error: wakeErrorMessage(code) });
+    }
+    if (action === 'off') {
+      const result = presence.requestShutdown();
+      const current = pcControl.status();
+      if (result && result.ok) {
+        log('Приложение «Компьютер»: владелец попросил выключить ПК.');
+        return json(res, 200, { ok: true, ...current });
+      }
+      return json(res, 409, { ok: false, ...current, code: (result && result.code) || 'offline', error: 'Компьютер сейчас не на связи — выключать нечего.' });
+    }
+    return json(res, 400, { ok: false, error: 'неизвестное действие' });
   }
 
   if (pathname.startsWith('/api/alerts')) {
