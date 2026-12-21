@@ -1580,7 +1580,7 @@ await test('кнопка «Задать вопрос» присылает в т�
   assert.match(p.store.answers[0].text, /ответом на сообщение/);
   assert.equal(p.store.sent.length, 1);
   assert.equal(p.store.sent[0].chatId, ASK_GROUP, 'приглашение — в тот же чат, где нажали кнопку');
-  assert.ok(p.store.sent[0].text.startsWith('<b>Вопрос по закупке</b>\n№ закупки: <code>A3</code>'), 'заголовок написан полностью, номер — следующей строкой');
+  assert.ok(p.store.sent[0].text.startsWith('<b>Вопрос по закупке № A3</b>\n<b>Объект</b>'), 'заголовок с номером написан полностью одной строкой');
   assert.doesNotMatch(p.store.sent[0].text, /💬 Вопрос по закупке/);
   assert.match(p.store.sent[0].text, /Ремонт тротуара/);
   assert.match(p.store.sent[0].text, /@owner, напишите/);
@@ -1606,7 +1606,7 @@ await test('старая кнопка: закупки уже нет в сним�
   p.store.pending.push(askCallbackUpdate({ data: 'ask:0171200001926009999', callbackId: 'ask3' }));
   await p.bot.pollOnce({ timeout: 0 });
   assert.equal(p.store.sent.length, 1);
-  assert.match(p.store.sent[0].text, /№ закупки: <code>0171200001926009999<\/code>/);
+  assert.ok(p.store.sent[0].text.startsWith('<b>Вопрос по закупке № 0171200001926009999</b>\n'), 'номер в первой строке, даже если закупки уже нет в снимке');
   assert.doesNotMatch(p.store.sent[0].text, /<b>Объект<\/b>/);
   assert.match(p.store.sent[0].text, /ответом на это сообщение/);
   assert.equal(p.bot.status().stats.question, 1);
