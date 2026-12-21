@@ -1580,8 +1580,8 @@ await test('кнопка «Задать вопрос» присылает в т�
   assert.match(p.store.answers[0].text, /ответом на сообщение/);
   assert.equal(p.store.sent.length, 1);
   assert.equal(p.store.sent[0].chatId, ASK_GROUP, 'приглашение — в тот же чат, где нажали кнопку');
-  assert.match(p.store.sent[0].text, /💬 Вопрос по закупке/);
-  assert.match(p.store.sent[0].text, /№ закупки: <code>A3<\/code>/);
+  assert.ok(p.store.sent[0].text.startsWith('<b>Вопрос по закупке</b>\n№ закупки: <code>A3</code>'), 'заголовок написан полностью, номер — следующей строкой');
+  assert.doesNotMatch(p.store.sent[0].text, /💬 Вопрос по закупке/);
   assert.match(p.store.sent[0].text, /Ремонт тротуара/);
   assert.match(p.store.sent[0].text, /@owner, напишите/);
   assert.match(p.store.sent[0].text, /ответом на это сообщение/);

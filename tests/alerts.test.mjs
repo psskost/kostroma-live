@@ -1360,8 +1360,8 @@ await test('кнопка вопроса несёт номер закупки в 
 await test('приглашение написать вопрос: номер, объект, заказчик и force_reply с упоминанием', () => {
   const item = { num: '0171200001926006195', object: 'Ремонт <дороги>', customer: 'ОГКУ «Костромаавтодор»' };
   const msg = buildAskPrompt({ item, user: { id: 5777205844, username: 'owner' } });
-  assert.match(msg.text, /💬 Вопрос по закупке/);
-  assert.match(msg.text, /№ закупки: <code>0171200001926006195<\/code>/);
+  assert.ok(msg.text.startsWith('<b>Вопрос по закупке</b>\n№ закупки: <code>0171200001926006195</code>'), 'заголовок и номер — первые две строки, без эмодзи и сокращений');
+  assert.doesNotMatch(msg.text, /💬 Вопрос по закупке/, 'эмодзи не отнимает ширину у заголовка в цитате Telegram');
   assert.match(msg.text, /Ремонт &lt;дороги&gt;/);
   assert.match(msg.text, /ОГКУ «Костромаавтодор»/);
   assert.match(msg.text, /@owner, напишите/);
@@ -1381,7 +1381,8 @@ await test('приглашение написать вопрос: номер, о
 
 await test('ответом на приглашение считается только сообщение бота с маркером вопроса', () => {
   const prompt = { from: { id: 555, is_bot: true }, text: '💬 Вопрос по закупке\n№ закупки: 0171200001926006195\n@owner, напишите, что хотите узнать по этой закупке, ответом на это сообщение — я разберу её и отвечу здесь же.' };
-  assert.equal(isAskPromptMessage(prompt), true);
+  assert.equal(isAskPromptMessage(prompt), true, 'прежнее приглашение с 💬 тоже распознаётся');
+  assert.equal(isAskPromptMessage({ ...prompt, text: prompt.text.replace('💬 ', '') }), true, 'новое приглашение без 💬 распознаётся');
   assert.equal(isAskPromptMessage({ ...prompt, from: { id: 5777205844, is_bot: false } }), false, 'сообщение человека не приглашение');
   assert.equal(isAskPromptMessage({ from: { id: 555, is_bot: true }, text: 'Новая закупка' }), false);
   assert.equal(isAskPromptMessage(undefined), false);
