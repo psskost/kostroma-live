@@ -1392,6 +1392,44 @@ await test('ответом на приглашение считается тол
   assert.equal(isAskPromptMessage(null), false);
 });
 
+// ── расстояние от Костромы в карточках закупок ────────────────────────────────
+const distanceItem = {
+  num: 'D1', region: 'yaroslavl', regionTitle: 'Ярославская область',
+  object: 'Ремонт дороги', customer: 'Заказчик', price: 1000, deadline: '31.12.2026',
+  distanceKm: 120, distancePlace: 'Поречье-Рыбное', distanceBasis: 'locality',
+};
+
+await test('карточка новой закупки показывает расстояние от Костромы', () => {
+  const now = new Date(2026, 11, 13, 10, 0, 0).getTime();
+  const msg = buildPurchaseMessage(distanceItem, { now });
+  assert.match(msg.text, /<b>Расстояние от Костромы<\/b>\n≈ 120 км по прямой · Поречье-Рыбное/);
+  assert.ok(validateTelegramHtml(msg.text).ok, validateTelegramHtml(msg.text).errors.join('; '));
+  // Без distanceKm (место не опознано) блока расстояния нет.
+  const noDist = buildPurchaseMessage({ ...distanceItem, distanceKm: undefined }, { now });
+  assert.doesNotMatch(noDist.text, /Расстояние от Костромы/);
+});
+
+await test('расстояние до района и центра области подписано ориентиром', () => {
+  const now = new Date(2026, 11, 13, 10, 0, 0).getTime();
+  const district = buildPurchaseMessage({ ...distanceItem, distanceKm: 170, distancePlace: 'Новый Некоуз', distanceBasis: 'district' }, { now });
+  assert.match(district.text, /≈ 170 км по прямой · ориентир — центр района \(Новый Некоуз\)/);
+  const region = buildPurchaseMessage({ ...distanceItem, distanceKm: 65, distancePlace: 'Ярославль', distanceBasis: 'region' }, { now });
+  assert.match(region.text, /≈ 65 км по прямой · ориентир — центр области \(Ярославль\)/);
+});
+
+await test('расстояние показывается в карточке списка и в приглашении вопроса', () => {
+  const now = new Date(2026, 11, 13, 10, 0, 0).getTime();
+  const list = buildListMessages([distanceItem], { now });
+  assert.ok(list.length >= 2, 'шапка и карточка закупки');
+  assert.match(list[1].text, /≈ 120 км от Костромы по прямой · Поречье-Рыбное/);
+  const prompt = buildAskPrompt({ item: distanceItem, user: { id: 1, username: 'owner' } });
+  assert.match(prompt.text, /≈ 120 км от Костромы по прямой · Поречье-Рыбное/);
+  assert.ok(validateTelegramHtml(prompt.text).ok, validateTelegramHtml(prompt.text).errors.join('; '));
+  // Без координат в приглашении расстояния нет.
+  const plain = buildAskPrompt({ item: { ...distanceItem, distanceKm: undefined }, user: { id: 1, username: 'owner' } });
+  assert.doesNotMatch(plain.text, /от Костромы/);
+});
+
 // ── итог ──────────────────────────────────────────────────────────────────────
 if (failed) {
   console.log(`\nПРОВАЛЕНО: ${failed} из ${passed + failed}`);
